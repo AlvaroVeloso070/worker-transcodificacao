@@ -1,0 +1,42 @@
+# Configuração usada SÓ para medir: não bloqueia a pipeline. A que bloqueia é
+# a .golangci.yml.
+#
+# Os limites foram definidos antes da primeira medição e não podem mudar até a
+# última, para que os resultados sejam comparáveis. Os de complexidade
+# cognitiva (15) e de parâmetros (7) são os mesmos das regras padrão do Sonar.
+version: "2"
+run:
+  tests: false
+linters:
+  default: none
+  enable:
+    - dupl
+    - funlen
+    - gocognit
+    - gocyclo
+    - nestif
+    - revive
+  settings:
+    dupl:
+      threshold: 100
+    funlen:
+      lines: 80
+      statements: 50
+      ignore-comments: true
+    gocognit:
+      min-complexity: 15
+    gocyclo:
+      min-complexity: 15
+    nestif:
+      min-complexity: 5
+    revive:
+      rules:
+        - name: argument-limit
+          arguments: [7]
+  exclusions:
+    generated: strict
+    paths:
+      - internal/testutil
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
