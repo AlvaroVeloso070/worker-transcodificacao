@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -410,7 +409,7 @@ func (r *TranscodeRunner) toTranscodeResult(storagePrefix string, probe transcod
 // faz isso: numa falha definitiva, o arquivo fica até o clipe ser apagado.
 // Se a remoção falhar, o erro só vai para o log.
 func (r *TranscodeRunner) deleteSource(ctx context.Context, job media.TranscodeJob, log *slog.Logger) {
-	if prefix := ingestPrefixFromSourceKey(job.SourceKey); prefix != "" {
+	if prefix := media.IngestPrefixFromSourceKey(job.SourceKey); prefix != "" {
 		if err := r.blobs.DeletePrefix(ctx, r.ingestBucket, prefix); err != nil {
 			log.Warn("apagar original", "error", err)
 		}
@@ -422,7 +421,7 @@ func (r *TranscodeRunner) deleteSource(ctx context.Context, job media.TranscodeJ
 // qualquer erro, registra no log e devolve "", e Encoder.poster extrai uma
 // capa do vídeo. O arquivo é poster.jpg, no mesmo prefixo do original.
 func (r *TranscodeRunner) fetchUserPoster(ctx context.Context, job media.TranscodeJob, scratchDir string, log *slog.Logger) string {
-	prefix := ingestPrefixFromSourceKey(job.SourceKey)
+	prefix := media.IngestPrefixFromSourceKey(job.SourceKey)
 	if prefix == "" {
 		return ""
 	}
@@ -455,24 +454,6 @@ func (r *TranscodeRunner) fetchUserPoster(ctx context.Context, job media.Transco
 		return ""
 	}
 	return destPath
-}
-
-// ingestPrefixFromSourceKey converte ingest/{id}/source.ext em ingest/{id}/.
-// Para uma chave vazia ou fora desse formato, devolve "", para que
-// DeletePrefix nunca apague o bucket de entrada inteiro. O id do prefixo
-// não é o do clipe, então só dá para obtê-lo a partir de source_key.
-func ingestPrefixFromSourceKey(sourceKey string) string {
-	dir := filepath.ToSlash(filepath.Dir(sourceKey))
-	if dir == "." || dir == "/" || dir == "ingest" {
-		return ""
-	}
-	if !strings.HasPrefix(dir, "ingest/") {
-		return ""
-	}
-	if !strings.HasSuffix(dir, "/") {
-		dir += "/"
-	}
-	return dir
 }
 
 func millisToSeconds(ms *int32) *float64 {
