@@ -43,6 +43,30 @@ gerado, documentação e arquivos criados pela medição.
 | Complexidade ciclomática total | 569 |
 | Linhas de código analisadas | 3.607 |
 
+![Resumo do SonarQube Cloud para o commit d33dc680: gate aprovado, 2 itens de segurança (E), 28 de confiabilidade (A), 19 de manutenibilidade (A), 75,5% de cobertura e 0,0% de duplicação](evidencias/1.0.0/prints/sonar-resumo.png)
+
+#### Por que a tela mostra números diferentes
+
+São os **mesmos 30 achados**, contados de duas formas:
+
+| Regra | Achados | Na tabela (tipo) | Na tela (qualidade afetada) |
+| --- | ---: | --- | --- |
+| `go:S8239` | 19 | *Code smell* | Confiabilidade **e** manutenibilidade |
+| `shell:S7688` | 9 | *Code smell* | Confiabilidade |
+| `secrets:S6698` e `go:S5332` | 2 | Vulnerabilidade | Segurança |
+
+Na tela, um achado pode contar em mais de uma qualidade. Por isso, ela mostra 28
+itens de confiabilidade e 19 de manutenibilidade, embora nenhum seja do tipo bug.
+Os 2h53 (173 min) da lista somam os 113 min dos *code smells* e os 60 min das
+vulnerabilidades. A comparação final usa os tipos, como na tabela acima.
+
+![Lista de achados no SonarQube Cloud: 30 achados e 2h53 de esforço, começando pela senha do PostgreSQL no compose.yaml](evidencias/1.0.0/prints/sonar-achados.png)
+
+O **aviso da análise** na tela é sobre SQL. O Sonar trata os arquivos `.sql` como
+PL/SQL (Oracle), e quatro regras (`S3618`, `S3641`, `S3651` e `S3921`) precisam de
+uma configuração extra para funcionar. Elas não se aplicam ao PostgreSQL, e a
+configuração será a mesma em todas as medições.
+
 ### golangci-lint
 
 | Verificação | Limite | Achados |
@@ -176,7 +200,7 @@ que a execução no GitHub e a análise do Sonar sejam do mesmo commit.
 | `golangci.json` | Medição corrigida, com 14 achados |
 | `golangci-primeira-execucao.json` | Resultado da primeira execução, com 11 achados |
 | `cobertura-por-funcao.txt` | Cobertura do Go por função |
-| `prints/` | Telas públicas do GitHub |
+| `prints/` | Telas do GitHub e do SonarQube Cloud |
 
 - **Análise automática:** ao importar o repositório, o Sonar analisou a `1.0.0`
   por conta própria, com outro escopo e sem cobertura. Os totais dela já eram
