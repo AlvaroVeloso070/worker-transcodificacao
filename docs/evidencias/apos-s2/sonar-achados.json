@@ -1,0 +1,266 @@
+{
+  "total": 29,
+  "issues": [
+    {
+      "rule": "go:S5332",
+      "severity": "MINOR",
+      "type": "VULNERABILITY",
+      "component": "cmd/worker/main.go",
+      "line": 71,
+      "message": "Using HTTP protocol is insecure. Use HTTPS instead.",
+      "effort": "30min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 191,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 208,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 210,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 216,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 224,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 231,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 239,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 246,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 253,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 258,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 264,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 304,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 311,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 317,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 321,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 324,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 343,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 354,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 597,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 21,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 27,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 37,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 44,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 45,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 52,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 57,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 65,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    },
+    {
+      "rule": "shell:S7688",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "scripts/e2e.sh",
+      "line": 65,
+      "message": "Use '[[' instead of '[' for conditional tests. The '[[' construct is safer and more feature-rich.",
+      "effort": "2min"
+    }
+  ]
+}
