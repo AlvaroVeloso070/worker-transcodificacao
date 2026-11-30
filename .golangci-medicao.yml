@@ -38,5 +38,9 @@ linters:
     paths:
       - internal/testutil
 issues:
+  # Por padrão, só um achado por linha aparece, o que esconde os demais quando
+  # a mesma função passa de mais de um limite. Corrigido depois da primeira
+  # execução, sem mudar nenhum limite (docs/analise-estatica.md).
+  uniq-by-line: false
   max-issues-per-linter: 0
   max-same-issues: 0
