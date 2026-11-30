@@ -715,3 +715,13 @@ func TestIngestPrefixFromSourceKey(t *testing.T) {
 	require.Empty(t, ingestPrefixFromSourceKey("ingest/source.mp4"), "never delete the whole ingest/ prefix")
 	require.Empty(t, ingestPrefixFromSourceKey("clips/x/poster.jpg"))
 }
+
+// O domínio precisa dar o mesmo resultado para os mesmos casos. Veja
+// TestIngestPrefixFromSourceKey_SharedCases em internal/media.
+func TestIngestPrefixFromSourceKey_SharedCases(t *testing.T) {
+	for _, tc := range testutil.IngestPrefixCases() {
+		t.Run(tc.Name, func(t *testing.T) {
+			require.Equal(t, tc.Want, ingestPrefixFromSourceKey(tc.SourceKey))
+		})
+	}
+}
