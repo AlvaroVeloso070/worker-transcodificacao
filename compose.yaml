@@ -1,0 +1,92 @@
+# Ambiente completo e local. As credenciais abaixo são só de desenvolvimento
+# e não dão acesso a nada fora deste Compose.
+name: worker-transcodificacao
+
+x-config: &config
+  WORKER_ENV: development
+  WORKER_DATABASE_URL: postgres://worker:worker@postgres:5432/worker?sslmode=disable
+  WORKER_STORAGE_ENDPOINT: http://storage:9000
+  WORKER_STORAGE_ACCESS_KEY_ID: somente-local
+  WORKER_STORAGE_SECRET_ACCESS_KEY: somente-local
+  WORKER_STORAGE_INGEST_BUCKET: ingest
+  WORKER_STORAGE_MEDIA_BUCKET: media
+  WORKER_MEDIA_PUBLIC_BASE_URL: http://storage:9000/media
+  # O padrão (2 GiB livres) impediria o worker de pegar jobs em discos pequenos.
+  WORKER_TRANSCODE_MIN_FREE_BYTES: "268435456"
+  # Precisa ser menor que o stop_grace_period do worker.
+  WORKER_SHUTDOWN_DRAIN_TIMEOUT: 45s
+
+x-app: &app
+  image: ${WORKER_IMAGE:-worker-transcodificacao:local}
+  build: .
+  environment: *config
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: worker
+      POSTGRES_PASSWORD: worker
+      POSTGRES_DB: worker
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U worker -d worker"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  storage:
+    image: rustfs/rustfs@sha256:e620d37756fff072b10bf648c7bb9d370d7e91a928b7e6a5e1ac85bdfb4e4dab
+    environment:
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_ACCESS_KEY: somente-local
+      RUSTFS_SECRET_KEY: somente-local
+      RUSTFS_VOLUMES: /data
+
+  migrate:
+    <<: *app
+    entrypoint: ["/migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # A porta do storage abre antes de ele aceitar requisições, por isso o
+  # comando é repetido até dar certo.
+  init:
+    <<: *app
+    entrypoint: ["/clipctl", "init"]
+    restart: on-failure:20
+    depends_on:
+      - storage
+
+  worker:
+    <<: *app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "/worker", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    stop_grace_period: 60s
+
+  # Só sob demanda: docker compose run --rm clipctl ...
+  clipctl:
+    <<: *app
+    profiles: [ferramentas]
+    entrypoint: ["/clipctl"]
+
+  # Cliente S3 independente, usado pelo teste de ponta a ponta.
+  aws:
+    image: amazon/aws-cli:2.38.1@sha256:733d5be1015825e4038c6016f3fa9954868ddee1f611b73be795a9cc2e706bfd
+    profiles: [ferramentas]
+    environment:
+      AWS_ACCESS_KEY_ID: somente-local
+      AWS_SECRET_ACCESS_KEY: somente-local
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://storage:9000
+      HOME: /tmp

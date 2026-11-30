@@ -1,0 +1,29 @@
+# Regras que bloqueiam a pipeline: as mesmas do projeto de origem.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - gosec
+  settings:
+    gosec:
+      excludes:
+        # exec.Command sempre recebe uma lista de argumentos, nunca um shell.
+        # Os argumentos são números, constantes e caminhos do próprio worker.
+        - G204
+        # Arquivos e diretórios dentro do diretório temporário do worker.
+        - G301
+        - G304
+        - G306
+        # Conversões de inteiros com valores já limitados pela validação.
+        - G115
+  exclusions:
+    generated: strict
+    rules:
+      # Os testes usam credenciais fictícias e executam o ffmpeg nos
+      # próprios arquivos.
+      - path: _test\.go
+        linters:
+          - gosec
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

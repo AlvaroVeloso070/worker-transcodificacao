@@ -1,0 +1,5 @@
+.env
+coverage.out
+*.log
+/bin/
+/tmp/

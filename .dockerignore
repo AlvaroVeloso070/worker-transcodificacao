@@ -1,0 +1,9 @@
+.git
+.github
+docs
+scripts
+compose.yaml
+Makefile
+**/testdata
+**/*_test.go
+coverage.out
