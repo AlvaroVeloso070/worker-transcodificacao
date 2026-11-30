@@ -56,10 +56,15 @@ func TestTranscodeRunner_ShutdownDrain_JobReleasedAfterDrainTimeoutExpires(t *te
 		pool, mediaSvc, blobs,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, scratchDir,
-		1, 0,
-		testLadderConfig(),
-		50*time.Millisecond, // bem menor que uma codificação real
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           scratchDir,
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 50 * time.Millisecond, // bem menor que uma codificação real
+		},
 	)
 
 	runCtx, cancel := context.WithCancel(ctx)

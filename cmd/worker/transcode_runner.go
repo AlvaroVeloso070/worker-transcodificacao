@@ -76,19 +76,32 @@ type TranscodeRunner struct {
 	shutdownDrainTimeout time.Duration
 }
 
-// NewTranscodeRunner cria um TranscodeRunner. scratchDir já precisa existir;
-// main.go o cria na inicialização.
+// TranscodeRunnerConfig reúne as configurações de TranscodeRunner.
+type TranscodeRunnerConfig struct {
+	// IngestBucket guarda o original, e MediaBucket, o resultado publicado.
+	IngestBucket string
+	MediaBucket  string
+	// ScratchDir é onde cada job cria o próprio diretório temporário. Já
+	// precisa existir; main.go o cria na inicialização.
+	ScratchDir string
+	// Concurrency é quantos jobs rodam ao mesmo tempo neste processo.
+	Concurrency int
+	// MinFreeBytes é o espaço livre exigido em ScratchDir para pegar um job.
+	MinFreeBytes int64
+	LadderConfig media.LadderConfig
+	// ShutdownDrainTimeout é quanto tempo um job em andamento tem para
+	// terminar depois do SIGTERM.
+	ShutdownDrainTimeout time.Duration
+}
+
+// NewTranscodeRunner cria um TranscodeRunner.
 func NewTranscodeRunner(
 	pool *pgxpool.Pool,
 	mediaSvc *media.Service,
 	blobs media.BlobStore,
 	prober *transcode.Prober,
 	encoder *transcode.Encoder,
-	ingestBucket, mediaBucket, scratchDir string,
-	concurrency int,
-	minFreeBytes int64,
-	ladderConfig media.LadderConfig,
-	shutdownDrainTimeout time.Duration,
+	config TranscodeRunnerConfig,
 ) *TranscodeRunner {
 	return &TranscodeRunner{
 		id:                   "worker-" + uuid.NewString()[:8],
@@ -97,16 +110,16 @@ func NewTranscodeRunner(
 		blobs:                blobs,
 		prober:               prober,
 		encoder:              encoder,
-		ingestBucket:         ingestBucket,
-		mediaBucket:          mediaBucket,
-		scratchDir:           scratchDir,
-		concurrency:          concurrency,
-		minFreeBytes:         minFreeBytes,
-		ladderConfig:         ladderConfig,
-		profile:              codecProfileFor(ladderConfig.Codec),
+		ingestBucket:         config.IngestBucket,
+		mediaBucket:          config.MediaBucket,
+		scratchDir:           config.ScratchDir,
+		concurrency:          config.Concurrency,
+		minFreeBytes:         config.MinFreeBytes,
+		ladderConfig:         config.LadderConfig,
+		profile:              codecProfileFor(config.LadderConfig.Codec),
 		heartbeatInterval:    defaultTranscodeHeartbeatInterval,
 		reapInterval:         defaultTranscodeReapInterval,
-		shutdownDrainTimeout: shutdownDrainTimeout,
+		shutdownDrainTimeout: config.ShutdownDrainTimeout,
 	}
 }
 

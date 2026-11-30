@@ -143,10 +143,15 @@ func run() error {
 		pool, mediaSvc, blobStore,
 		transcode.NewProber(cfg.FFprobePath),
 		transcode.NewEncoder(cfg.FFmpegPath),
-		cfg.StorageIngestBucket, cfg.StorageMediaBucket, cfg.TranscodeScratchDir,
-		cfg.TranscodeConcurrency, cfg.TranscodeMinFreeBytes,
-		ladderConfig,
-		cfg.WorkerShutdownDrainTimeout,
+		TranscodeRunnerConfig{
+			IngestBucket:         cfg.StorageIngestBucket,
+			MediaBucket:          cfg.StorageMediaBucket,
+			ScratchDir:           cfg.TranscodeScratchDir,
+			Concurrency:          cfg.TranscodeConcurrency,
+			MinFreeBytes:         cfg.TranscodeMinFreeBytes,
+			LadderConfig:         ladderConfig,
+			ShutdownDrainTimeout: cfg.WorkerShutdownDrainTimeout,
+		},
 	)
 
 	metrics.Registry.MustRegister(

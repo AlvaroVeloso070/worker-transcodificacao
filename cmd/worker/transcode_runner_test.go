@@ -104,10 +104,15 @@ func TestTranscodeRunner_ProcessesAJobEndToEnd(t *testing.T) {
 		pool, mediaSvc, blobs,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, scratchDir,
-		1, 0, // concorrência 1 e sem mínimo de espaço livre
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           scratchDir,
+			Concurrency:          1,
+			MinFreeBytes:         0, // sem mínimo de espaço livre
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	jobsBefore := transcodeJobsCount("success")
@@ -230,10 +235,15 @@ func TestTranscodeRunner_ResumesAJobAbandonedByAnotherWorker(t *testing.T) {
 		pool, mediaSvc, blobs,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, scratchDir,
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           scratchDir,
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -378,10 +388,15 @@ func TestTranscodeRunner_UnprocessableProbe_DoesNotDeleteIngest(t *testing.T) {
 		pool, mediaSvc, recorder,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, scratchDir,
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           scratchDir,
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -455,10 +470,15 @@ func TestTranscodeRunner_HLSPlaylistSource_IsRejectedBeforeEncoding(t *testing.T
 		pool, mediaSvc, blobs,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, t.TempDir(),
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           t.TempDir(),
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -527,10 +547,15 @@ func TestTranscodeRunner_FailJob_DoesNotDeleteIngestAndCountsOnlyTerminal(t *tes
 	runner := NewTranscodeRunner(
 		pool, mediaSvc, spy,
 		nil, nil,
-		"ingest", "media", t.TempDir(),
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         "ingest",
+			MediaBucket:          "media",
+			ScratchDir:           t.TempDir(),
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	reason := "fail-job-metric-" + jobID.String()
@@ -586,10 +611,15 @@ func TestTranscodeRunner_HeartbeatLoop_CancelsJobContextOnLeaseLoss(t *testing.T
 	runner := NewTranscodeRunner(
 		pool, mediaSvc, nil,
 		nil, nil,
-		"ingest", "media", t.TempDir(),
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         "ingest",
+			MediaBucket:          "media",
+			ScratchDir:           t.TempDir(),
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 	runner.heartbeatInterval = 20 * time.Millisecond // runner.id nunca será 'some-other-worker'
 
