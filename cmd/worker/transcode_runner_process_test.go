@@ -383,7 +383,7 @@ func TestProcessJob_Publishing(t *testing.T) {
 			want = append(want, event{"PUT " + h.mediaPath(relPath), "running", 52})
 			wantPaths = append(wantPaths, h.mediaPath(relPath))
 		}
-		sourceDir := harnessIngestBucket + "/" + ingestPrefixFromSourceKey(h.job.SourceKey)
+		sourceDir := harnessIngestBucket + "/" + media.IngestPrefixFromSourceKey(h.job.SourceKey)
 		want = append(want, event{"DELETE " + sourceDir, "succeeded", 100})
 		require.Equal(t, want, events)
 		require.ElementsMatch(t, wantPaths, h.store.paths(),
@@ -442,7 +442,7 @@ func TestProcessJob_Publishing(t *testing.T) {
 	t.Run("the trim and the user poster reach ffmpeg", func(t *testing.T) {
 		trimStart, trimEnd := int32(500), int32(4250)
 		h := newJobHarness(t, pool, jobSeed{trimStartMs: &trimStart, trimEndMs: &trimEnd})
-		userPoster := harnessIngestBucket + "/" + ingestPrefixFromSourceKey(h.job.SourceKey) + "poster.jpg"
+		userPoster := harnessIngestBucket + "/" + media.IngestPrefixFromSourceKey(h.job.SourceKey) + "poster.jpg"
 		h.store.objects[userPoster] = "capa do usuário"
 
 		h.run()

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,10 +105,15 @@ func TestTranscodeRunner_ProcessesAJobEndToEnd(t *testing.T) {
 		pool, mediaSvc, blobs,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, scratchDir,
-		1, 0, // concorrência 1 e sem mínimo de espaço livre
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           scratchDir,
+			Concurrency:          1,
+			MinFreeBytes:         0, // sem mínimo de espaço livre
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	jobsBefore := transcodeJobsCount("success")
@@ -230,10 +236,15 @@ func TestTranscodeRunner_ResumesAJobAbandonedByAnotherWorker(t *testing.T) {
 		pool, mediaSvc, blobs,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, scratchDir,
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           scratchDir,
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -378,10 +389,15 @@ func TestTranscodeRunner_UnprocessableProbe_DoesNotDeleteIngest(t *testing.T) {
 		pool, mediaSvc, recorder,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, scratchDir,
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           scratchDir,
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -455,10 +471,15 @@ func TestTranscodeRunner_HLSPlaylistSource_IsRejectedBeforeEncoding(t *testing.T
 		pool, mediaSvc, blobs,
 		transcode.NewProber(testFFprobePath()),
 		transcode.NewEncoder(testFFmpegPath()),
-		ingestBucket, mediaBucket, t.TempDir(),
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         ingestBucket,
+			MediaBucket:          mediaBucket,
+			ScratchDir:           t.TempDir(),
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -527,10 +548,15 @@ func TestTranscodeRunner_FailJob_DoesNotDeleteIngestAndCountsOnlyTerminal(t *tes
 	runner := NewTranscodeRunner(
 		pool, mediaSvc, spy,
 		nil, nil,
-		"ingest", "media", t.TempDir(),
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         "ingest",
+			MediaBucket:          "media",
+			ScratchDir:           t.TempDir(),
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	reason := "fail-job-metric-" + jobID.String()
@@ -586,10 +612,15 @@ func TestTranscodeRunner_HeartbeatLoop_CancelsJobContextOnLeaseLoss(t *testing.T
 	runner := NewTranscodeRunner(
 		pool, mediaSvc, nil,
 		nil, nil,
-		"ingest", "media", t.TempDir(),
-		1, 0,
-		testLadderConfig(),
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         "ingest",
+			MediaBucket:          "media",
+			ScratchDir:           t.TempDir(),
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         testLadderConfig(),
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 	runner.heartbeatInterval = 20 * time.Millisecond // runner.id nunca será 'some-other-worker'
 
@@ -604,6 +635,46 @@ func TestTranscodeRunner_HeartbeatLoop_CancelsJobContextOnLeaseLoss(t *testing.T
 		require.ErrorIs(t, context.Cause(jobCtx), errHeartbeatLost)
 	case <-time.After(2 * time.Second):
 		t.Fatal("heartbeatLoop never canceled jobCtx after failing to renew a lease it doesn't hold")
+	}
+}
+
+// No fim do job, mesmo depois de um panic, as goroutines do heartbeat e do
+// desligamento também terminam. Sem isso, as duas continuariam rodando
+// depois de cada job, e o heartbeat tentaria renovar um lease que já acabou.
+func TestProcessJob_StopsItsGoroutines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	// waitRunning espera cada uma das duas goroutines aparecer want vezes.
+	waitRunning := func(t *testing.T, want int) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			stacks := make([]byte, 1<<20)
+			stacks = stacks[:runtime.Stack(stacks, true)]
+			return bytes.Count(stacks, []byte("(*TranscodeRunner).heartbeatLoop(")) == want &&
+				bytes.Count(stacks, []byte("(*TranscodeRunner).shutdownWatcher(")) == want
+		}, 5*time.Second, 10*time.Millisecond, "want %d of each goroutine", want)
+	}
+
+	for _, panics := range []bool{false, true} {
+		t.Run("panic="+strconv.FormatBool(panics), func(t *testing.T) {
+			h := newJobHarness(t, pool, jobSeed{})
+			h.store.onOp = func(op string) error {
+				if strings.HasPrefix(op, "GET ") {
+					waitRunning(t, 1)
+					if panics {
+						panic("storage com defeito")
+					}
+				}
+				return nil
+			}
+
+			h.run()
+
+			waitRunning(t, 0)
+		})
 	}
 }
 
@@ -633,14 +704,4 @@ func TestClassifyJobInterruption(t *testing.T) {
 
 		require.Equal(t, jobOutcomeFailed, classifyJobInterruption(ctx, jobCtx))
 	})
-}
-
-func TestIngestPrefixFromSourceKey(t *testing.T) {
-	sessionID := "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
-	require.Equal(t, "ingest/"+sessionID+"/", ingestPrefixFromSourceKey("ingest/"+sessionID+"/source.mp4"))
-	require.Equal(t, "ingest/"+sessionID+"/", ingestPrefixFromSourceKey("ingest/"+sessionID+"/source.mkv"))
-	require.Empty(t, ingestPrefixFromSourceKey(""))
-	require.Empty(t, ingestPrefixFromSourceKey("source.mp4"))
-	require.Empty(t, ingestPrefixFromSourceKey("ingest/source.mp4"), "never delete the whole ingest/ prefix")
-	require.Empty(t, ingestPrefixFromSourceKey("clips/x/poster.jpg"))
 }
