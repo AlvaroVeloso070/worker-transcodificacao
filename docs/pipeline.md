@@ -156,6 +156,9 @@ build tiver passado, a imagem é reaproveitada.
   forks. O `SONAR_TOKEN` só é passado à etapa que envia a análise.
 - Valores como o nome da tag chegam aos scripts por variáveis de ambiente, e não
   por `${{ }}` dentro do comando, para não serem executados como código.
+- O teste de ponta a ponta cria um `.env` com credenciais aleatórias em cada
+  execução. Elas só valem para aquele ambiente temporário, não são segredos do
+  GitHub e não fazem parte do artefato `e2e-logs`.
 - Todos os jobs têm um tempo limite.
 
 ## Limites conhecidos
