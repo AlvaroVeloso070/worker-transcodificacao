@@ -143,15 +143,7 @@ func run() error {
 		pool, mediaSvc, blobStore,
 		transcode.NewProber(cfg.FFprobePath),
 		transcode.NewEncoder(cfg.FFmpegPath),
-		TranscodeRunnerConfig{
-			IngestBucket:         cfg.StorageIngestBucket,
-			MediaBucket:          cfg.StorageMediaBucket,
-			ScratchDir:           cfg.TranscodeScratchDir,
-			Concurrency:          cfg.TranscodeConcurrency,
-			MinFreeBytes:         cfg.TranscodeMinFreeBytes,
-			LadderConfig:         ladderConfig,
-			ShutdownDrainTimeout: cfg.WorkerShutdownDrainTimeout,
-		},
+		transcodeRunnerConfig(cfg, ladderConfig),
 	)
 
 	metrics.Registry.MustRegister(
@@ -221,6 +213,20 @@ loop:
 
 	wg.Wait()
 	return nil
+}
+
+// transcodeRunnerConfig converte as configurações do ambiente nas do
+// TranscodeRunner.
+func transcodeRunnerConfig(cfg config.Config, ladderConfig media.LadderConfig) TranscodeRunnerConfig {
+	return TranscodeRunnerConfig{
+		IngestBucket:         cfg.StorageIngestBucket,
+		MediaBucket:          cfg.StorageMediaBucket,
+		ScratchDir:           cfg.TranscodeScratchDir,
+		Concurrency:          cfg.TranscodeConcurrency,
+		MinFreeBytes:         cfg.TranscodeMinFreeBytes,
+		LadderConfig:         ladderConfig,
+		ShutdownDrainTimeout: cfg.WorkerShutdownDrainTimeout,
+	}
 }
 
 // runDeletionQueue tenta de novo cada exclusão pendente. As linhas são
