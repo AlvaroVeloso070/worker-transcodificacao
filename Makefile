@@ -14,13 +14,18 @@ ajuda: ## Mostra os comandos disponíveis
 build: ## Constrói a imagem, usada por todos os serviços
 	docker build -t $(IMAGEM) .
 
-up: build ## Sobe o ambiente completo
+# O Compose lê o .env em todos os comandos, inclusive para parar o ambiente.
+# Por ser um arquivo, o alvo só roda quando ele não existe.
+.env:
+	./scripts/preparar-env.sh
+
+up: .env build ## Sobe o ambiente completo
 	WORKER_IMAGE=$(IMAGEM) docker compose up -d --no-build worker
 
-down: ## Para o ambiente
+down: .env ## Para o ambiente
 	docker compose down
 
-logs: ## Acompanha o log do worker
+logs: .env ## Acompanha o log do worker
 	docker compose logs -f worker
 
 formato: ## Falha se algum arquivo Go estiver sem gofmt

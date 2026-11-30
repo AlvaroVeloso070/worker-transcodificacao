@@ -1,4 +1,5 @@
 .env
+.env.tmp.*
 coverage.out
 *.log
 /bin/
