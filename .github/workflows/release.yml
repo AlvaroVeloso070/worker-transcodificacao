@@ -1,0 +1,136 @@
+# Uma tag de versão, criada à mão, promove a imagem que o CI já testou e
+# publicou para aquele commit. Nada é construído aqui. Veja docs/pipeline.md.
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      # A 1.0.0 é de antes desta pipeline e fica como está.
+      - '!1.0.0'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGEM: ghcr.io/alvaroveloso070/worker-transcodificacao
+
+jobs:
+  verificar:
+    name: "Release: verificar o commit e a imagem"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      commit: ${{ steps.imagem.outputs.commit }}
+      digest: ${{ steps.imagem.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Com o histórico completo, dá para saber se o commit está na main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Conferir o commit e encontrar a imagem
+        id: imagem
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          falhar() { echo "::error::$1"; exit 1; }
+          commit=$(git rev-parse 'HEAD^{commit}')
+          git merge-base --is-ancestor "$commit" origin/main || falhar "o commit $commit não está na main"
+
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          digest=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://$IMAGEM:sha-$commit") ||
+            falhar "não foi possível encontrar $IMAGEM:sha-$commit; confira se o CI desse commit na main terminou com sucesso"
+          printf 'commit=%s\ndigest=%s\n' "$commit" "$digest" >> "$GITHUB_OUTPUT"
+
+  e2e:
+    name: "Release: teste de ponta a ponta"
+    needs: verificar
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    env:
+      WORKER_IMAGE: ghcr.io/alvaroveloso070/worker-transcodificacao@${{ needs.verificar.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verificar.outputs.commit }}
+          persist-credentials: false
+      - name: Baixar a imagem pelo digest
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          docker pull "$WORKER_IMAGE"
+          docker logout ghcr.io
+      - name: Subir a aplicação e testar o fluxo completo
+        run: SEM_BUILD=1 ./scripts/e2e.sh
+      - name: Guardar os logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs
+          path: tmp/e2e/
+
+  promover:
+    name: "Release: promover a imagem"
+    needs: [verificar, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Criar a tag da versão e conferir o digest
+        env:
+          DIGEST: ${{ needs.verificar.outputs.digest }}
+          TOKEN: ${{ github.token }}
+        run: |
+          falhar() { echo "::error::$1"; exit 1; }
+          destino="$IMAGEM:$GITHUB_REF_NAME"
+
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          # Uma versão publicada nunca passa a apontar para outra imagem.
+          tags=$(skopeo list-tags "docker://$IMAGEM" | jq -r '.Tags[]')
+          if grep -qxF "$GITHUB_REF_NAME" <<< "$tags"; then
+            existente=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://$destino")
+            [ "$existente" = "$DIGEST" ] || falhar "$destino já existe com outro digest: $existente"
+          else
+            # O skopeo copia o manifesto como ele é. O `docker buildx imagetools
+            # create` colocaria um índice em volta, e o digest mudaria.
+            skopeo copy --preserve-digests "docker://$IMAGEM@$DIGEST" "docker://$destino"
+          fi
+
+          promovido=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://$destino")
+          [ "$promovido" = "$DIGEST" ] || falhar "o digest da versão ($promovido) não é o testado ($DIGEST)"
+
+          {
+            echo "### Imagem promovida"
+            echo "- Tag: \`$destino\`"
+            echo "- Digest, igual ao da imagem testada: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  github:
+    name: "Release: criar a release no GitHub"
+    needs: [verificar, promover]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Criar a release
+        env:
+          DIGEST: ${{ needs.verificar.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            --notes "Imagem: \`$IMAGEM:$GITHUB_REF_NAME\` (digest \`$DIGEST\`)"
