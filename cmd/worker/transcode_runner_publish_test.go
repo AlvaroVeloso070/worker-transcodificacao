@@ -46,10 +46,10 @@ func TestUploadResult_PublishesMasterLast(t *testing.T) {
 	}
 
 	rec := &putOrderRecorder{}
-	runner := &TranscodeRunner{blobs: rec, mediaBucket: "test-media"}
+	publisher := &resultPublisher{blobs: rec, bucket: "test-media"}
 	job := media.TranscodeJob{StoragePrefix: "clips/" + uuid.NewString() + "/"}
 
-	total, err := runner.uploadResult(context.Background(), job, outputDir, result)
+	total, err := publisher.upload(context.Background(), job, outputDir, result)
 	require.NoError(t, err)
 	require.Positive(t, total)
 
@@ -190,9 +190,9 @@ func TestUploadResult_StopsAtTheFirstError(t *testing.T) {
 
 // uploadTo publica em store os arquivos de outputDir, no prefixo clips/x/.
 func uploadTo(store media.BlobStore, outputDir string, result transcode.Result) (int64, error) {
-	runner := &TranscodeRunner{blobs: store, mediaBucket: harnessMediaBucket}
+	publisher := &resultPublisher{blobs: store, bucket: harnessMediaBucket}
 	job := media.TranscodeJob{StoragePrefix: "clips/x/"}
-	return runner.uploadResult(context.Background(), job, outputDir, result)
+	return publisher.upload(context.Background(), job, outputDir, result)
 }
 
 // writeEncodedFiles cria os arquivos de uma codificação com uma qualidade e
