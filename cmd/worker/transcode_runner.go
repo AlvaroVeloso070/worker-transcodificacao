@@ -1,8 +1,9 @@
 // Pipeline de transcodificação. O TranscodeRunner pega jobs de
 // transcode_jobs, baixa o original do bucket de entrada, processa o arquivo
 // com platform/transcode (ffprobe e ffmpeg), publica o resultado no bucket
-// de mídia e marca o clipe como publicado. A montagem das dependências e o
-// ciclo de vida ficam em main.go.
+// de mídia e marca o clipe como publicado. O envio dos arquivos fica em
+// result_publisher.go; a montagem das dependências e o ciclo de vida, em
+// main.go.
 package main
 
 import (
@@ -58,8 +59,8 @@ type TranscodeRunner struct {
 	blobs        media.BlobStore
 	prober       *transcode.Prober
 	encoder      *transcode.Encoder
+	publisher    *resultPublisher
 	ingestBucket string
-	mediaBucket  string
 	scratchDir   string
 	concurrency  int
 	minFreeBytes int64
@@ -110,8 +111,8 @@ func NewTranscodeRunner(
 		blobs:                blobs,
 		prober:               prober,
 		encoder:              encoder,
+		publisher:            &resultPublisher{blobs: blobs, bucket: config.MediaBucket},
 		ingestBucket:         config.IngestBucket,
-		mediaBucket:          config.MediaBucket,
 		scratchDir:           config.ScratchDir,
 		concurrency:          config.Concurrency,
 		minFreeBytes:         config.MinFreeBytes,
@@ -230,7 +231,7 @@ func (r *TranscodeRunner) processJob(ctx context.Context, job media.TranscodeJob
 		return
 	}
 
-	totalBytes, err := r.publishResult(context.Background(), job, paths.outputDir, result, log)
+	totalBytes, err := r.publisher.publish(context.Background(), job, paths.outputDir, result, log)
 	if err != nil {
 		log.Error("publicar resultado", "error", err)
 		r.failJob(context.Background(), job.ID, msgEncodeFailed)
@@ -386,18 +387,6 @@ func (r *TranscodeRunner) progressRecorder(jobID uuid.UUID, log *slog.Logger) fu
 	}
 }
 
-// publishResult limpa o destino, publica nele os arquivos de outputDir e
-// devolve o total de bytes publicados.
-func (r *TranscodeRunner) publishResult(ctx context.Context, job media.TranscodeJob, outputDir string, result transcode.Result, log *slog.Logger) (int64, error) {
-	// Idempotência: uma tentativa anterior pode ter parado no meio da
-	// publicação. Limpar o destino antes evita que sobrem segmentos dela.
-	if err := r.blobs.DeletePrefix(ctx, r.mediaBucket, job.StoragePrefix); err != nil {
-		log.Warn("limpar destino antes da publicação", "error", err)
-	}
-
-	return r.uploadResult(ctx, job, outputDir, result)
-}
-
 // toTranscodeResult reúne o que CompleteTranscodeJob grava no banco.
 func (r *TranscodeRunner) toTranscodeResult(storagePrefix string, probe transcode.Probe, result transcode.Result, totalBytes int64) media.TranscodeResult {
 	return media.TranscodeResult{
@@ -511,95 +500,6 @@ func (r *TranscodeRunner) downloadSource(ctx context.Context, job media.Transcod
 		return fmt.Errorf("write scratch file: %w", err)
 	}
 	return nil
-}
-
-// uploadResult publica os arquivos gerados por Encode nesta ordem: mezanino
-// e capa, que não fazem parte do HLS; segmentos de cada qualidade; playlists
-// de cada qualidade; e, por último, a playlist principal. Uma playlist que
-// aponta para segmentos que ainda não existem é pior que uma desatualizada.
-// O grupo de áudio (result.AudioRelPath, hls/audio/) segue a mesma ordem,
-// porque todas as qualidades dependem dele.
-func (r *TranscodeRunner) uploadResult(ctx context.Context, job media.TranscodeJob, outputDir string, result transcode.Result) (int64, error) {
-	var total int64
-
-	put := func(relPath string) error {
-		localPath := filepath.Join(outputDir, filepath.FromSlash(relPath))
-		info, err := os.Stat(localPath)
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", relPath, err)
-		}
-		f, err := os.Open(localPath)
-		if err != nil {
-			return fmt.Errorf("open %s: %w", relPath, err)
-		}
-		defer func() { _ = f.Close() }()
-
-		key := job.StoragePrefix + relPath
-		if err := r.blobs.Put(ctx, r.mediaBucket, key, f, media.PutOptions{
-			ContentType:  contentTypeFor(relPath),
-			CacheControl: "public, max-age=31536000, immutable",
-		}); err != nil {
-			return fmt.Errorf("upload %s: %w", relPath, err)
-		}
-		total += info.Size()
-		return nil
-	}
-
-	if err := put(result.MezzanineRelPath); err != nil {
-		return 0, err
-	}
-	if err := put(result.PosterRelPath); err != nil {
-		return 0, err
-	}
-
-	playlists := make([]string, 0, len(result.Renditions)+1)
-	for _, rendition := range result.Renditions {
-		playlists = append(playlists, rendition.PlaylistRelPath)
-	}
-	playlists = append(playlists, result.AudioRelPath)
-
-	for _, playlistRelPath := range playlists {
-		dir := filepath.ToSlash(filepath.Dir(playlistRelPath))
-		entries, err := os.ReadDir(filepath.Join(outputDir, filepath.FromSlash(dir)))
-		if err != nil {
-			return 0, fmt.Errorf("read variant dir %s: %w", dir, err)
-		}
-		for _, entry := range entries {
-			if entry.Name() == "index.m3u8" {
-				continue // as playlists vão depois de todos os segmentos.
-			}
-			if err := put(dir + "/" + entry.Name()); err != nil {
-				return 0, err
-			}
-		}
-	}
-
-	for _, playlistRelPath := range playlists {
-		if err := put(playlistRelPath); err != nil {
-			return 0, err
-		}
-	}
-
-	if err := put(result.MasterRelPath); err != nil {
-		return 0, err
-	}
-
-	return total, nil
-}
-
-func contentTypeFor(relPath string) string {
-	switch {
-	case strings.HasSuffix(relPath, ".m3u8"):
-		return "application/vnd.apple.mpegurl"
-	case strings.HasSuffix(relPath, ".mp4"):
-		return "video/mp4"
-	case strings.HasSuffix(relPath, ".m4s"):
-		return "video/iso.segment"
-	case strings.HasSuffix(relPath, ".jpg"):
-		return "image/jpeg"
-	default:
-		return "application/octet-stream"
-	}
 }
 
 func toTranscodeVariants(specs []media.RenditionSpec) []transcode.Variant {
