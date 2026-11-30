@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -634,6 +635,46 @@ func TestTranscodeRunner_HeartbeatLoop_CancelsJobContextOnLeaseLoss(t *testing.T
 		require.ErrorIs(t, context.Cause(jobCtx), errHeartbeatLost)
 	case <-time.After(2 * time.Second):
 		t.Fatal("heartbeatLoop never canceled jobCtx after failing to renew a lease it doesn't hold")
+	}
+}
+
+// No fim do job, mesmo depois de um panic, as goroutines do heartbeat e do
+// desligamento também terminam. Sem isso, as duas continuariam rodando
+// depois de cada job, e o heartbeat tentaria renovar um lease que já acabou.
+func TestProcessJob_StopsItsGoroutines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	// waitRunning espera cada uma das duas goroutines aparecer want vezes.
+	waitRunning := func(t *testing.T, want int) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			stacks := make([]byte, 1<<20)
+			stacks = stacks[:runtime.Stack(stacks, true)]
+			return bytes.Count(stacks, []byte("(*TranscodeRunner).heartbeatLoop(")) == want &&
+				bytes.Count(stacks, []byte("(*TranscodeRunner).shutdownWatcher(")) == want
+		}, 5*time.Second, 10*time.Millisecond, "want %d of each goroutine", want)
+	}
+
+	for _, panics := range []bool{false, true} {
+		t.Run("panic="+strconv.FormatBool(panics), func(t *testing.T) {
+			h := newJobHarness(t, pool, jobSeed{})
+			h.store.onOp = func(op string) error {
+				if strings.HasPrefix(op, "GET ") {
+					waitRunning(t, 1)
+					if panics {
+						panic("storage com defeito")
+					}
+				}
+				return nil
+			}
+
+			h.run()
+
+			waitRunning(t, 0)
+		})
 	}
 }
 

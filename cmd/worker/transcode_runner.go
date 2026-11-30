@@ -72,7 +72,7 @@ type TranscodeRunner struct {
 	reapInterval      time.Duration
 	// shutdownDrainTimeout limita por quanto tempo um job em andamento continua
 	// depois do SIGTERM, antes de voltar para a fila. O motivo está no
-	// comentário sobre jobCtx em processJob.
+	// comentário sobre jobCtx em startJobContext.
 	shutdownDrainTimeout time.Duration
 }
 
@@ -206,138 +206,38 @@ func (r *TranscodeRunner) processJob(ctx context.Context, job media.TranscodeJob
 	}
 	defer func() { _ = os.RemoveAll(scratchDir) }()
 
-	// jobCtx controla as etapas que dependem do lease: download, análise e
-	// codificação. Se o heartbeatLoop não conseguir mais provar que este worker
-	// é o dono do job, ele cancela o contexto com errHeartbeatLost. Isso encerra
-	// o ffmpeg em vez de gastar CPU num job que já pode ser de outro worker.
-	//
-	// jobCtx e heartbeatCtx partem de context.Background(), e não de ctx, de
-	// propósito: ctx representa o SIGTERM do processo, e um job em andamento
-	// deve poder terminar, com heartbeat, mesmo durante uma atualização. Quem
-	// impõe o limite é o shutdownWatcher: depois do SIGTERM, ele espera
-	// r.shutdownDrainTimeout e só então cancela jobCtx, o que leva ao caminho
-	// jobOutcomeReleased. classifyJobInterruption só verifica se ctx terminou,
-	// e não por que jobCtx foi cancelado.
-	jobCtx, cancelJob := context.WithCancelCause(context.Background())
-	defer cancelJob(nil)
-	heartbeatCtx, stopHeartbeat := context.WithCancel(context.Background())
-	defer stopHeartbeat()
-	go r.heartbeatLoop(heartbeatCtx, job.ID, log, cancelJob) //nolint:gosec // G118: separado de ctx de propósito; veja heartbeatCtx
-	go r.shutdownWatcher(ctx, jobCtx, cancelJob)
+	jobCtx, stopJobCtx := r.startJobContext(ctx, job.ID, log)
+	defer stopJobCtx()
 
 	if ctx.Err() != nil {
 		r.releaseJob(context.Background(), job.ID, log)
 		return
 	}
 
-	sourcePath := filepath.Join(scratchDir, "source"+filepath.Ext(job.SourceKey))
-	if err := r.downloadSource(jobCtx, job, sourcePath); err != nil {
-		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido", err) {
-			return
-		}
-		log.Error("baixar original", "error", err)
-		r.failJob(context.Background(), job.ID, msgUnprocessable)
+	paths := jobPaths{
+		scratchDir: scratchDir,
+		source:     filepath.Join(scratchDir, "source"+filepath.Ext(job.SourceKey)),
+		outputDir:  filepath.Join(scratchDir, "out"),
+	}
+
+	probe, ok := r.prepareSource(ctx, jobCtx, job, paths.source, log)
+	if !ok {
 		return
 	}
 
-	probe, err := r.prober.Probe(jobCtx, sourcePath)
-	if err != nil {
-		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido", err) {
-			return
-		}
-		log.Error("analisar original", "error", err)
-		r.failJob(context.Background(), job.ID, msgUnprocessable)
-		return
-	}
-	// Precisa vir antes de qualquer ffmpeg ler o arquivo: uma entrada HLS ou
-	// concat faria o ffmpeg incluir no clipe outros arquivos do disco do worker.
-	if err := transcode.CheckSourceContainer(probe); err != nil {
-		log.Warn("container do original recusado", "error", err)
-		r.failJob(context.Background(), job.ID, msgUnprocessable)
-		return
-	}
-	if !probe.HasVideo {
-		log.Warn("original sem vídeo")
-		r.failJob(context.Background(), job.ID, msgNoVideo)
-		return
-	}
-	if job.DeclaredDurationSeconds > 0 && transcode.DurationDiverges(probe.DurationSeconds, job.DeclaredDurationSeconds) {
-		log.Warn("duração medida diferente da declarada",
-			"probed", probe.DurationSeconds, "declared", job.DeclaredDurationSeconds)
-		r.failJob(context.Background(), job.ID, msgUnprocessable)
+	result, ok := r.encodeSource(ctx, jobCtx, job, paths, probe, log)
+	if !ok {
 		return
 	}
 
-	variants := toTranscodeVariants(media.Ladder(probe.Height, probe.FPS, r.ladderConfig))
-	outputDir := filepath.Join(scratchDir, "out")
-	userPosterPath := r.fetchUserPoster(jobCtx, job, scratchDir, log)
-
-	trimStart := millisToSeconds(job.TrimStartMs)
-	trimEnd := millisToSeconds(job.TrimEndMs)
-
-	lastPostgresProgress := time.Now().Add(-transcodeProgressPostgresThrottle)
-	var progressMu sync.Mutex
-	result, err := r.encoder.Encode(jobCtx, transcode.EncodeParams{
-		InputPath:             sourcePath,
-		OutputDir:             outputDir,
-		Variants:              variants,
-		SourceDurationSeconds: probe.DurationSeconds,
-		SourceWidth:           probe.Width,
-		SourceHeight:          probe.Height,
-		TrimStartSeconds:      trimStart,
-		TrimEndSeconds:        trimEnd,
-		Profile:               r.profile,
-		AudioTracks:           probe.AudioTracks,
-		UserPosterPath:        userPosterPath,
-		OnProgress: func(pct int) {
-			progressMu.Lock()
-			defer progressMu.Unlock()
-			if time.Since(lastPostgresProgress) < transcodeProgressPostgresThrottle {
-				return
-			}
-			lastPostgresProgress = time.Now()
-			if err := r.media.RecordTranscodeProgress(context.Background(), job.ID, r.id, int32(pct)); err != nil {
-				log.Warn("gravar progresso do job", "error", err)
-			}
-		},
-	})
-	if err != nil {
-		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido, codificação cancelada", err) {
-			return
-		}
-		log.Error("codificar", "error", err)
-		r.failJob(context.Background(), job.ID, msgEncodeFailed)
-		return
-	}
-
-	// Idempotência: uma tentativa anterior pode ter parado no meio da
-	// publicação. Limpar o destino antes evita que sobrem segmentos dela.
-	if err := r.blobs.DeletePrefix(context.Background(), r.mediaBucket, job.StoragePrefix); err != nil {
-		log.Warn("limpar destino antes da publicação", "error", err)
-	}
-
-	totalBytes, err := r.uploadResult(context.Background(), job, outputDir, result)
+	totalBytes, err := r.publishResult(context.Background(), job, paths.outputDir, result, log)
 	if err != nil {
 		log.Error("publicar resultado", "error", err)
 		r.failJob(context.Background(), job.ID, msgEncodeFailed)
 		return
 	}
 
-	transcodeResult := media.TranscodeResult{
-		DurationSeconds:     int32(probe.DurationSeconds + 0.5),
-		Width:               probe.Width,
-		Height:              probe.Height,
-		FPS:                 probe.FPS,
-		MezzanineKey:        job.StoragePrefix + result.MezzanineRelPath,
-		MezzanineBytes:      result.MezzanineBytes,
-		MezzanineFromSource: result.MezzanineFromSource,
-		PosterKey:           job.StoragePrefix + result.PosterRelPath,
-		HLSMasterKey:        job.StoragePrefix + result.MasterRelPath,
-		TotalBytes:          totalBytes,
-		Renditions:          toRenditionResults(job.StoragePrefix, result.Renditions),
-		VideoCodec:          r.ladderConfig.Codec,
-		AudioTrackCount:     probe.AudioTracks,
-	}
+	transcodeResult := r.toTranscodeResult(job.StoragePrefix, probe, result, totalBytes)
 	if err := r.media.CompleteTranscodeJob(context.Background(), job.ID, job.ClipID, r.id, transcodeResult); err != nil {
 		log.Error("concluir job de transcodificação", "error", err)
 		return
@@ -345,17 +245,187 @@ func (r *TranscodeRunner) processJob(ctx context.Context, job media.TranscodeJob
 	metrics.TranscodeDurationSeconds.Observe(time.Since(start).Seconds())
 	metrics.TranscodeJobsTotal.WithLabelValues(transcodeOutcomeSuccess).Inc()
 
-	// O sucesso é o único caminho em que o worker apaga o original. Numa falha
-	// definitiva, o arquivo fica até o clipe ser apagado. Se esta remoção
-	// falhar, o erro só vai para o log.
-	if prefix := ingestPrefixFromSourceKey(job.SourceKey); prefix != "" {
-		if err := r.blobs.DeletePrefix(context.Background(), r.ingestBucket, prefix); err != nil {
-			log.Warn("apagar original", "error", err)
-		}
-	}
+	r.deleteSource(context.Background(), job, log)
 
 	log.Info("job de transcodificação concluído",
 		"total_bytes", totalBytes, "renditions", len(result.Renditions), "poster_from_user", result.PosterFromUser)
+}
+
+// jobPaths são os caminhos que um job usa no disco. source (o original
+// baixado) e outputDir (os arquivos gerados) ficam dentro de scratchDir.
+type jobPaths struct {
+	scratchDir string
+	source     string
+	outputDir  string
+}
+
+// startJobContext cria jobCtx e inicia o heartbeat e o shutdownWatcher do
+// job. Quem chama precisa executar stop no fim do job, o que encerra os dois.
+//
+// jobCtx controla as etapas que dependem do lease: download, análise e
+// codificação. Se o heartbeatLoop não conseguir mais provar que este worker
+// é o dono do job, ele cancela o contexto com errHeartbeatLost. Isso encerra
+// o ffmpeg em vez de gastar CPU num job que já pode ser de outro worker.
+//
+// jobCtx e heartbeatCtx partem de context.Background(), e não de ctx, de
+// propósito: ctx representa o SIGTERM do processo, e um job em andamento
+// deve poder terminar, com heartbeat, mesmo durante uma atualização. Quem
+// impõe o limite é o shutdownWatcher: depois do SIGTERM, ele espera
+// r.shutdownDrainTimeout e só então cancela jobCtx, o que leva ao caminho
+// jobOutcomeReleased. classifyJobInterruption só verifica se ctx terminou,
+// e não por que jobCtx foi cancelado.
+func (r *TranscodeRunner) startJobContext(ctx context.Context, jobID uuid.UUID, log *slog.Logger) (jobCtx context.Context, stop func()) {
+	jobCtx, cancelJob := context.WithCancelCause(context.Background())
+	heartbeatCtx, stopHeartbeat := context.WithCancel(context.Background())
+	go r.heartbeatLoop(heartbeatCtx, jobID, log, cancelJob) //nolint:gosec // G118: separado de ctx de propósito; veja heartbeatCtx
+	go r.shutdownWatcher(ctx, jobCtx, cancelJob)
+
+	return jobCtx, func() {
+		stopHeartbeat()
+		cancelJob(nil)
+	}
+}
+
+// prepareSource baixa o original em sourcePath, analisa o arquivo e confere
+// se ele pode ser codificado. Devolve false se o job terminou aqui, já com a
+// falha ou a interrupção tratada.
+func (r *TranscodeRunner) prepareSource(ctx, jobCtx context.Context, job media.TranscodeJob, sourcePath string, log *slog.Logger) (transcode.Probe, bool) {
+	if err := r.downloadSource(jobCtx, job, sourcePath); err != nil {
+		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido", err) {
+			return transcode.Probe{}, false
+		}
+		log.Error("baixar original", "error", err)
+		r.failJob(context.Background(), job.ID, msgUnprocessable)
+		return transcode.Probe{}, false
+	}
+
+	probe, err := r.prober.Probe(jobCtx, sourcePath)
+	if err != nil {
+		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido", err) {
+			return transcode.Probe{}, false
+		}
+		log.Error("analisar original", "error", err)
+		r.failJob(context.Background(), job.ID, msgUnprocessable)
+		return transcode.Probe{}, false
+	}
+
+	return probe, r.acceptSource(job, probe, log)
+}
+
+// acceptSource confere se o original pode ser codificado. Se não puder,
+// marca a falha do job e devolve false.
+func (r *TranscodeRunner) acceptSource(job media.TranscodeJob, probe transcode.Probe, log *slog.Logger) bool {
+	// Precisa vir antes de qualquer ffmpeg ler o arquivo: uma entrada HLS ou
+	// concat faria o ffmpeg incluir no clipe outros arquivos do disco do worker.
+	if err := transcode.CheckSourceContainer(probe); err != nil {
+		log.Warn("container do original recusado", "error", err)
+		r.failJob(context.Background(), job.ID, msgUnprocessable)
+		return false
+	}
+	if !probe.HasVideo {
+		log.Warn("original sem vídeo")
+		r.failJob(context.Background(), job.ID, msgNoVideo)
+		return false
+	}
+	if job.DeclaredDurationSeconds > 0 && transcode.DurationDiverges(probe.DurationSeconds, job.DeclaredDurationSeconds) {
+		log.Warn("duração medida diferente da declarada",
+			"probed", probe.DurationSeconds, "declared", job.DeclaredDurationSeconds)
+		r.failJob(context.Background(), job.ID, msgUnprocessable)
+		return false
+	}
+	return true
+}
+
+// encodeSource codifica o original em paths.outputDir. Devolve false se o
+// job terminou aqui, já com a falha ou a interrupção tratada.
+func (r *TranscodeRunner) encodeSource(ctx, jobCtx context.Context, job media.TranscodeJob, paths jobPaths, probe transcode.Probe, log *slog.Logger) (transcode.Result, bool) {
+	variants := toTranscodeVariants(media.Ladder(probe.Height, probe.FPS, r.ladderConfig))
+	userPosterPath := r.fetchUserPoster(jobCtx, job, paths.scratchDir, log)
+
+	result, err := r.encoder.Encode(jobCtx, transcode.EncodeParams{
+		InputPath:             paths.source,
+		OutputDir:             paths.outputDir,
+		Variants:              variants,
+		SourceDurationSeconds: probe.DurationSeconds,
+		SourceWidth:           probe.Width,
+		SourceHeight:          probe.Height,
+		TrimStartSeconds:      millisToSeconds(job.TrimStartMs),
+		TrimEndSeconds:        millisToSeconds(job.TrimEndMs),
+		Profile:               r.profile,
+		AudioTracks:           probe.AudioTracks,
+		UserPosterPath:        userPosterPath,
+		OnProgress:            r.progressRecorder(job.ID, log),
+	})
+	if err != nil {
+		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido, codificação cancelada", err) {
+			return transcode.Result{}, false
+		}
+		log.Error("codificar", "error", err)
+		r.failJob(context.Background(), job.ID, msgEncodeFailed)
+		return transcode.Result{}, false
+	}
+	return result, true
+}
+
+// progressRecorder devolve a função que grava no banco o progresso da
+// codificação. Ela grava a primeira chamada e ignora as que vierem menos de
+// transcodeProgressPostgresThrottle depois da última gravação.
+func (r *TranscodeRunner) progressRecorder(jobID uuid.UUID, log *slog.Logger) func(pct int) {
+	lastPostgresProgress := time.Now().Add(-transcodeProgressPostgresThrottle)
+	var progressMu sync.Mutex
+	return func(pct int) {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		if time.Since(lastPostgresProgress) < transcodeProgressPostgresThrottle {
+			return
+		}
+		lastPostgresProgress = time.Now()
+		if err := r.media.RecordTranscodeProgress(context.Background(), jobID, r.id, int32(pct)); err != nil {
+			log.Warn("gravar progresso do job", "error", err)
+		}
+	}
+}
+
+// publishResult limpa o destino, publica nele os arquivos de outputDir e
+// devolve o total de bytes publicados.
+func (r *TranscodeRunner) publishResult(ctx context.Context, job media.TranscodeJob, outputDir string, result transcode.Result, log *slog.Logger) (int64, error) {
+	// Idempotência: uma tentativa anterior pode ter parado no meio da
+	// publicação. Limpar o destino antes evita que sobrem segmentos dela.
+	if err := r.blobs.DeletePrefix(ctx, r.mediaBucket, job.StoragePrefix); err != nil {
+		log.Warn("limpar destino antes da publicação", "error", err)
+	}
+
+	return r.uploadResult(ctx, job, outputDir, result)
+}
+
+// toTranscodeResult reúne o que CompleteTranscodeJob grava no banco.
+func (r *TranscodeRunner) toTranscodeResult(storagePrefix string, probe transcode.Probe, result transcode.Result, totalBytes int64) media.TranscodeResult {
+	return media.TranscodeResult{
+		DurationSeconds:     int32(probe.DurationSeconds + 0.5),
+		Width:               probe.Width,
+		Height:              probe.Height,
+		FPS:                 probe.FPS,
+		MezzanineKey:        storagePrefix + result.MezzanineRelPath,
+		MezzanineBytes:      result.MezzanineBytes,
+		MezzanineFromSource: result.MezzanineFromSource,
+		PosterKey:           storagePrefix + result.PosterRelPath,
+		HLSMasterKey:        storagePrefix + result.MasterRelPath,
+		TotalBytes:          totalBytes,
+		Renditions:          toRenditionResults(storagePrefix, result.Renditions),
+		VideoCodec:          r.ladderConfig.Codec,
+		AudioTrackCount:     probe.AudioTracks,
+	}
+}
+
+// deleteSource apaga o original. O sucesso é o único caminho em que o worker
+// faz isso: numa falha definitiva, o arquivo fica até o clipe ser apagado.
+// Se a remoção falhar, o erro só vai para o log.
+func (r *TranscodeRunner) deleteSource(ctx context.Context, job media.TranscodeJob, log *slog.Logger) {
+	if prefix := ingestPrefixFromSourceKey(job.SourceKey); prefix != "" {
+		if err := r.blobs.DeletePrefix(ctx, r.ingestBucket, prefix); err != nil {
+			log.Warn("apagar original", "error", err)
+		}
+	}
 }
 
 // fetchUserPoster baixa para o disco a capa escolhida pelo usuário, se
