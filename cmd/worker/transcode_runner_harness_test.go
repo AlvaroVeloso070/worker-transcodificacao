@@ -141,10 +141,15 @@ func newJobHarness(t *testing.T, pool *pgxpool.Pool, seed jobSeed) *jobHarness {
 		pool, mediaSvc, h.store,
 		transcode.NewProber(filepath.Join(h.binDir, "ffprobe")),
 		transcode.NewEncoder(filepath.Join(h.binDir, "ffmpeg")),
-		harnessIngestBucket, harnessMediaBucket, h.scratchRoot,
-		1, 0,
-		media.LadderConfig{Codec: media.CodecH264, Bitrates: media.DefaultLadderBitrates(media.CodecH264)},
-		30*time.Second,
+		TranscodeRunnerConfig{
+			IngestBucket:         harnessIngestBucket,
+			MediaBucket:          harnessMediaBucket,
+			ScratchDir:           h.scratchRoot,
+			Concurrency:          1,
+			MinFreeBytes:         0,
+			LadderConfig:         media.LadderConfig{Codec: media.CodecH264, Bitrates: media.DefaultLadderBitrates(media.CodecH264)},
+			ShutdownDrainTimeout: 30 * time.Second,
+		},
 	)
 
 	h.job, err = mediaSvc.ClaimTranscodeJob(ctx, h.runner.id)
