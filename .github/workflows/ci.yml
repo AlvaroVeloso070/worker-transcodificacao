@@ -1,0 +1,242 @@
+# Pipeline de todo commit e de todo PR. Só um push na main publica a imagem.
+# A explicação de cada etapa está em docs/pipeline.md.
+name: CI
+
+on:
+  push:
+    # Só branches: as tags são tratadas pelo release.yml.
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+# Sem `concurrency`: cada commit precisa do próprio resultado, então um push
+# novo não cancela a execução anterior.
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGEM: ghcr.io/alvaroveloso070/worker-transcodificacao
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Conferir a formatação e rodar o golangci-lint
+        run: make lint
+      - name: Conferir o código gerado pelo sqlc
+        run: make sqlc-verificar
+      - name: Procurar vulnerabilidades conhecidas
+        run: make vulnerabilidades
+
+  test:
+    name: Testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Mesmos binários, pelo mesmo digest, da imagem do worker (Dockerfile).
+      - name: Instalar o FFmpeg 9.0
+        run: |
+          imagem=mwader/static-ffmpeg:9.0@sha256:b90574a4e2ae62b763c39c384526689e7eb435da6398f4fb3f6c3f1c6a14ce33
+          container=$(docker create "$imagem")
+          mkdir -p "$HOME/.local/bin"
+          docker cp "$container":/ffmpeg "$HOME/.local/bin/ffmpeg"
+          docker cp "$container":/ffprobe "$HOME/.local/bin/ffprobe"
+          docker rm "$container"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ffmpeg" -hide_banner -version | head -n 1
+      - name: Rodar os testes com cobertura
+        run: make cobertura
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobertura
+          path: coverage.out
+          if-no-files-found: error
+
+  medicao:
+    name: golangci-lint (medição)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Só mede: nenhum job depende deste, e uma falha aqui não reprova a execução.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Medir complexidade e duplicação
+        run: make medicao
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golangci-medicao
+          path: medicao/golangci.json
+          if-no-files-found: error
+
+  sonar:
+    name: SonarQube Cloud
+    needs: test
+    # O plano Free só analisa a main e PRs. Um PR vindo de um fork não recebe o
+    # SONAR_TOKEN.
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # O Sonar usa o histórico completo para saber o que é código novo.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Baixar a cobertura gerada pelos testes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cobertura
+      - name: Analisar e esperar o quality gate
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          # Fixa a versão do scanner, para todas as medições usarem a mesma.
+          scannerVersion: 8.5.0.16571
+          args: -Dsonar.qualitygate.wait=true
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  build:
+    name: Build da imagem
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.imagem.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # O formato OCI guarda o manifesto já pronto, então o digest não muda
+      # depois. Com `--provenance=false`, o arquivo tem só o manifesto da
+      # imagem, sem um índice em volta. O builder padrão do Docker não exporta
+      # esse formato, por isso o `docker-container`.
+      - name: Construir a imagem linux/amd64
+        id: imagem
+        env:
+          BUILDKIT: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+        run: |
+          docker buildx create --use --driver docker-container --driver-opt "image=$BUILDKIT"
+          docker buildx build --platform linux/amd64 --provenance=false \
+            --output "type=oci,dest=$RUNNER_TEMP/imagem.tar" .
+          digest=$(skopeo inspect --format '{{.Digest}}' "oci-archive:$RUNNER_TEMP/imagem.tar")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Imagem construída: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: imagem
+          path: ${{ runner.temp }}/imagem.tar
+          # As camadas já estão comprimidas.
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  e2e:
+    name: Teste de ponta a ponta
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # Registro temporário, que existe só durante este job.
+      registro:
+        image: registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+        ports:
+          - 5000:5000
+        options: >-
+          --health-cmd "wget -q --spider http://127.0.0.1:5000/v2/"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      WORKER_IMAGE: localhost:5000/worker-transcodificacao@${{ needs.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: imagem
+          path: ${{ runner.temp }}
+      # O Docker baixa a imagem pelo digest e recusa um conteúdo diferente.
+      - name: Carregar a imagem construída, pelo digest
+        run: |
+          skopeo copy --preserve-digests --dest-tls-verify=false \
+            "oci-archive:$RUNNER_TEMP/imagem.tar" docker://localhost:5000/worker-transcodificacao:teste
+          docker pull "$WORKER_IMAGE"
+      - name: Subir a aplicação e testar o fluxo completo
+        run: SEM_BUILD=1 ./scripts/e2e.sh
+      - name: Guardar os logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs
+          path: tmp/e2e/
+
+  publish:
+    name: Publicação no GHCR
+    needs: [lint, test, sonar, build, e2e]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: imagem
+          path: ${{ runner.temp }}
+      - name: Publicar a imagem testada e conferir o digest
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+          TOKEN: ${{ github.token }}
+        run: |
+          falhar() { echo "::error::$1"; exit 1; }
+          arquivo="oci-archive:$RUNNER_TEMP/imagem.tar"
+          destino="$IMAGEM:sha-$GITHUB_SHA"
+
+          recebido=$(skopeo inspect --format '{{.Digest}}' "$arquivo")
+          [ "$recebido" = "$DIGEST" ] || falhar "o arquivo tem o digest $recebido, mas o testado foi $DIGEST"
+
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          # Cada commit tem uma única imagem: uma já publicada nunca é trocada.
+          if existente=$(skopeo inspect --retry-times 3 --no-tags --format '{{.Digest}}' "docker://$destino" 2> /dev/null); then
+            [ "$existente" = "$DIGEST" ] || falhar "$destino já existe com outro digest: $existente"
+          else
+            skopeo copy --preserve-digests "$arquivo" "docker://$destino"
+          fi
+
+          publicado=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://$destino")
+          [ "$publicado" = "$DIGEST" ] || falhar "o digest publicado ($publicado) não é o testado ($DIGEST)"
+
+          printf 'imagem=%s\ndigest=%s\ncommit=%s\n' "$destino" "$DIGEST" "$GITHUB_SHA" > imagem-publicada.txt
+          {
+            echo "### Imagem publicada"
+            echo "- Tag: \`$destino\`"
+            echo "- Digest testado e publicado: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: imagem-publicada
+          path: imagem-publicada.txt
+          if-no-files-found: error
