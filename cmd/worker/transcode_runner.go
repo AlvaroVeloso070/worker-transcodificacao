@@ -656,38 +656,40 @@ func (r *TranscodeRunner) hasScratchSpace() bool {
 // não é lido: ela só diz "tente pegar um job", e o SKIP LOCKED torna
 // inofensiva uma notificação repetida.
 func (r *TranscodeRunner) listen(ctx context.Context, wake *waker) {
-	for {
-		if ctx.Err() != nil {
+	for ctx.Err() == nil {
+		if r.listenOnce(ctx, wake) {
+			continue
+		}
+		if !sleepOrDone(ctx, transcodePollInterval) {
 			return
 		}
-		conn, err := r.pool.Acquire(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
+	}
+}
+
+// listenOnce obtém uma conexão, executa o LISTEN e acorda as goroutines a
+// cada notificação, até a conexão cair ou ctx ser cancelado. Devolve false
+// se falhou antes de começar a ouvir, e quem chamou espera antes de tentar
+// de novo. Em todos os casos, a conexão já voltou ao pool.
+func (r *TranscodeRunner) listenOnce(ctx context.Context, wake *waker) bool {
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
 			slog.ErrorContext(ctx, "obter conexão para o LISTEN", "error", err)
-			if !sleepOrDone(ctx, transcodePollInterval) {
-				return
-			}
-			continue
 		}
+		return false
+	}
+	defer conn.Release()
 
-		if _, err := conn.Exec(ctx, "LISTEN "+transcodeNotifyChannel); err != nil {
-			slog.ErrorContext(ctx, "executar LISTEN transcode_jobs", "error", err)
-			conn.Release()
-			if !sleepOrDone(ctx, transcodePollInterval) {
-				return
-			}
-			continue
-		}
+	if _, err := conn.Exec(ctx, "LISTEN "+transcodeNotifyChannel); err != nil {
+		slog.ErrorContext(ctx, "executar LISTEN transcode_jobs", "error", err)
+		return false
+	}
 
-		for {
-			if _, err := conn.Conn().WaitForNotification(ctx); err != nil {
-				break
-			}
-			wake.broadcast()
+	for {
+		if _, err := conn.Conn().WaitForNotification(ctx); err != nil {
+			return true
 		}
-		conn.Release()
+		wake.broadcast()
 	}
 }
 
