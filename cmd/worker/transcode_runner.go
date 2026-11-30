@@ -232,12 +232,7 @@ func (r *TranscodeRunner) processJob(ctx context.Context, job media.TranscodeJob
 
 	sourcePath := filepath.Join(scratchDir, "source"+filepath.Ext(job.SourceKey))
 	if err := r.downloadSource(jobCtx, job, sourcePath); err != nil {
-		switch classifyJobInterruption(ctx, jobCtx) {
-		case jobOutcomeReleased:
-			r.releaseJob(context.Background(), job.ID, log)
-			return
-		case jobOutcomeAbandoned:
-			log.Warn("job abandonado: lease perdido", "error", err)
+		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido", err) {
 			return
 		}
 		log.Error("baixar original", "error", err)
@@ -247,12 +242,7 @@ func (r *TranscodeRunner) processJob(ctx context.Context, job media.TranscodeJob
 
 	probe, err := r.prober.Probe(jobCtx, sourcePath)
 	if err != nil {
-		switch classifyJobInterruption(ctx, jobCtx) {
-		case jobOutcomeReleased:
-			r.releaseJob(context.Background(), job.ID, log)
-			return
-		case jobOutcomeAbandoned:
-			log.Warn("job abandonado: lease perdido", "error", err)
+		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido", err) {
 			return
 		}
 		log.Error("analisar original", "error", err)
@@ -312,12 +302,7 @@ func (r *TranscodeRunner) processJob(ctx context.Context, job media.TranscodeJob
 		},
 	})
 	if err != nil {
-		switch classifyJobInterruption(ctx, jobCtx) {
-		case jobOutcomeReleased:
-			r.releaseJob(context.Background(), job.ID, log)
-			return
-		case jobOutcomeAbandoned:
-			log.Warn("job abandonado: lease perdido, codificação cancelada", "error", err)
+		if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido, codificação cancelada", err) {
 			return
 		}
 		log.Error("codificar", "error", err)
@@ -641,6 +626,23 @@ func classifyJobInterruption(ctx, jobCtx context.Context) jobOutcome {
 		return jobOutcomeAbandoned
 	}
 	return jobOutcomeFailed
+}
+
+// handleInterruption trata o erro err de uma etapa que foi interrompida e
+// devolve true: no desligamento, devolve o job à fila; na perda do lease, só
+// registra abandonedMsg no log. Devolve false quando o erro é da própria
+// etapa, e quem chamou marca a falha.
+func (r *TranscodeRunner) handleInterruption(ctx, jobCtx context.Context, jobID uuid.UUID, log *slog.Logger, abandonedMsg string, err error) bool {
+	switch classifyJobInterruption(ctx, jobCtx) {
+	case jobOutcomeReleased:
+		r.releaseJob(context.Background(), jobID, log)
+		return true
+	case jobOutcomeAbandoned:
+		log.Warn(abandonedMsg, "error", err)
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *TranscodeRunner) reapLoop(ctx context.Context) {
