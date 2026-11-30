@@ -35,7 +35,8 @@ revisao="$(jq -r .revision <<<"$analise")"
 [[ "$commit" == "$revisao" ]] || { echo "a execução é do commit $commit, mas a análise do Sonar é de $revisao" >&2; exit 1; }
 
 temporario="$(mktemp -d)"
-gh run download "$EXECUCAO" --repo "$REPO" --dir "$temporario"
+# Só os artefatos da medição; a execução também guarda a imagem, que é grande.
+gh run download "$EXECUCAO" --repo "$REPO" --dir "$temporario" --name golangci-medicao --name cobertura
 
 mkdir -p "$DESTINO"
 sonar "measures/component?component=$PROJETO&metricKeys=$METRICAS" |

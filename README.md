@@ -86,6 +86,16 @@ PostgreSQL, RustFS e FFmpeg reais. Os testes de AV1 só rodam se o FFmpeg tiver 
 > O `make e2e` recria o ambiente do zero e **apaga os dados locais deste projeto**
 > antes e depois do teste.
 
+## Pipeline
+
+A pipeline usa o GitHub Actions. Em todo push de branch e em todo PR para a
+`main`, ela verifica o código, constrói a imagem e testa a aplicação completa com
+o Docker Compose. Na `main`, se tudo passar, a imagem testada é publicada no
+GHCR. Uma tag de versão, criada à mão, testa de novo essa mesma imagem e a
+promove, sem outro build.
+
+Veja em [docs/pipeline.md](docs/pipeline.md) cada etapa e o motivo das escolhas.
+
 ## Organização
 
 | Caminho | Conteúdo |
