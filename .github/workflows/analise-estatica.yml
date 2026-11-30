@@ -1,0 +1,77 @@
+# Etapa 3 do trabalho: só a análise estática. A pipeline completa vem na
+# etapa 4.
+name: Análise estática
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  golangci:
+    name: golangci-lint (medição)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Medir complexidade e duplicação
+        run: make medicao
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golangci-medicao
+          path: medicao/golangci.json
+          if-no-files-found: error
+
+  sonar:
+    name: SonarQube Cloud
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Um PR vindo de um fork não recebe o SONAR_TOKEN.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # O Sonar usa o histórico completo para saber o que é código novo.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Mesmos binários, pelo mesmo digest, da imagem do worker (Dockerfile).
+      - name: Instalar o FFmpeg 9.0
+        run: |
+          imagem=mwader/static-ffmpeg:9.0@sha256:b90574a4e2ae62b763c39c384526689e7eb435da6398f4fb3f6c3f1c6a14ce33
+          container=$(docker create "$imagem")
+          mkdir -p "$HOME/.local/bin"
+          docker cp "$container":/ffmpeg "$HOME/.local/bin/ffmpeg"
+          docker cp "$container":/ffprobe "$HOME/.local/bin/ffprobe"
+          docker rm "$container"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ffmpeg" -hide_banner -version | head -n 1
+      - name: Rodar os testes com cobertura
+        run: make cobertura
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobertura
+          path: coverage.out
+          if-no-files-found: error
+      - name: Enviar a análise ao SonarQube Cloud
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          # Fixa a versão do scanner, para todas as medições usarem a mesma.
+          scannerVersion: 8.5.0.16571
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

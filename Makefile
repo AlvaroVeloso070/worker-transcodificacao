@@ -6,7 +6,7 @@ SQLC     := go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 VULN     := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 IMAGEM   ?= worker-transcodificacao:local
 
-.PHONY: ajuda build up down logs formato lint test test-rapido cobertura vulnerabilidades sqlc sqlc-verificar e2e fixtures
+.PHONY: ajuda build up down logs formato lint medicao test test-rapido cobertura vulnerabilidades sqlc sqlc-verificar e2e fixtures
 
 ajuda: ## Mostra os comandos disponíveis
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -28,6 +28,10 @@ formato: ## Falha se algum arquivo Go estiver sem gofmt
 
 lint: formato ## Confere a formatação e roda o golangci-lint
 	$(GOLANGCI) run ./...
+
+medicao: ## Mede complexidade e duplicação (não falha por causa dos achados)
+	mkdir -p medicao
+	$(GOLANGCI) run -c .golangci-medicao.yml --issues-exit-code=0 --output.json.path=medicao/golangci.json --output.text.path=stdout ./...
 
 test: ## Roda todos os testes (precisa de Docker e ffmpeg)
 	go test ./... -race -count=1
