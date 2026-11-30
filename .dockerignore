@@ -1,3 +1,5 @@
+.env
+.env.tmp.*
 .git
 .github
 docs

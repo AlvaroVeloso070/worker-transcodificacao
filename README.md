@@ -46,6 +46,19 @@ make up
 docker compose ps
 ```
 
+Na primeira vez, o `make up` cria o `.env`, com credenciais aleatórias para o
+banco e o storage locais. Todos os comandos `docker compose` precisam desse
+arquivo. Para usá-los num clone novo, sem o `make up`, execute antes:
+
+```bash
+./scripts/preparar-env.sh
+```
+
+O `.env` fica fora do Git e da imagem, e o script nunca altera um que já exista.
+Se ele existir, mas faltar alguma variável, o script mostra quais são
+necessárias. O `docker compose config` mostra as credenciais, então não publique
+a saída dele.
+
 Quando o `worker` aparecer como `healthy`, envie um vídeo MP4, MOV ou MKV. Este
 exemplo usa um dos vídeos de teste do repositório:
 
@@ -66,6 +79,27 @@ docker compose run --rm clipctl delete --clip ID
 O worker roda sem root (UID 65532), então esse usuário precisa conseguir ler o
 vídeo. As métricas ficam em <http://localhost:9090/metrics>. Use `make logs`
 para ver os logs e `make down` para parar o ambiente.
+
+### Se a senha do banco não for aceita
+
+Isso acontece quando o `.env` é novo, mas os containers são antigos: de antes de
+ele existir ou de um `.env` perdido. O PostgreSQL guarda a senha com que foi
+criado. Por isso, o `make up` para no serviço `migrate`, e
+`docker compose logs migrate` mostra `password authentication failed`. O RustFS
+usa as chaves novas sem perder os arquivos. Nada é apagado. Se você ainda tiver o
+`.env` antigo, coloque-o de volta e execute `make up`. Se não:
+
+- **Para manter os dados**, não execute `make down`. Depois que o `make up`
+  falhar, troque a senha do banco pela do `.env` e tente de novo:
+
+  ```bash
+  docker compose exec -T postgres sh -c \
+    'psql -U worker -v senha="$POSTGRES_PASSWORD"' <<< "ALTER USER worker PASSWORD :'senha'"
+  make up
+  ```
+
+- **Para começar com um ambiente vazio**, execute `make down` e depois `make up`.
+  Os volumes antigos continuam no disco, mas o ambiente novo não os usa.
 
 ## Testes e verificações
 
@@ -107,13 +141,13 @@ Veja em [docs/pipeline.md](docs/pipeline.md) cada etapa e o motivo das escolhas.
 | `internal/platform` | FFmpeg, storage S3, configuração, métricas e acesso ao banco |
 | `internal/testutil` | Containers e dados dos testes de integração |
 | `db` | Migrations e consultas do sqlc |
-| `scripts` | Teste de ponta a ponta e geração dos vídeos de teste |
+| `scripts` | Criação do `.env`, teste de ponta a ponta e geração dos vídeos de teste |
 | `docs` | Documentação do trabalho |
 
 ## Configuração
 
-O `compose.yaml` já define tudo para uso local. Para executar fora dele, estas
-variáveis são obrigatórias:
+Para uso local, o `compose.yaml` já define tudo, com as credenciais do `.env`.
+Para executar fora dele, estas variáveis são obrigatórias:
 
 | Variável | Descrição |
 | --- | --- |
