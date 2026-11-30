@@ -196,7 +196,7 @@ func (s *Service) EnqueueDeletion(ctx context.Context, clipID uuid.UUID) error {
 	if asset.Status == StatusReady || asset.SourceKey == nil {
 		return nil
 	}
-	ingestPrefix := ingestPrefixFromSourceKey(*asset.SourceKey)
+	ingestPrefix := IngestPrefixFromSourceKey(*asset.SourceKey)
 	if ingestPrefix == "" {
 		return nil
 	}
@@ -206,12 +206,13 @@ func (s *Service) EnqueueDeletion(ctx context.Context, clipID uuid.UUID) error {
 	return nil
 }
 
-// ingestPrefixFromSourceKey converte ingest/{id}/source.ext em ingest/{id}/,
-// como faz o worker depois do sucesso. O id do prefixo não é o do clipe,
-// então ele precisa vir de source_key. Devolve "" para qualquer outro
-// formato, para que EnqueueDeletion nunca agende a remoção do bucket de
-// entrada inteiro.
-func ingestPrefixFromSourceKey(sourceKey string) string {
+// IngestPrefixFromSourceKey converte ingest/{id}/source.ext em ingest/{id}/.
+// EnqueueDeletion e o worker usam esse prefixo para apagar o original. O id
+// do prefixo não é o do clipe, então só dá para obtê-lo a partir de
+// source_key. Para uma chave vazia ou fora desse formato, devolve "", e quem
+// chama não pode apagar nada: com um prefixo vazio, DeletePrefix apagaria o
+// bucket de entrada inteiro.
+func IngestPrefixFromSourceKey(sourceKey string) string {
 	dir := path.Dir(sourceKey)
 	if dir == "." || dir == "/" || dir == "ingest" {
 		return ""

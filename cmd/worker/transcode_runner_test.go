@@ -705,23 +705,3 @@ func TestClassifyJobInterruption(t *testing.T) {
 		require.Equal(t, jobOutcomeFailed, classifyJobInterruption(ctx, jobCtx))
 	})
 }
-
-func TestIngestPrefixFromSourceKey(t *testing.T) {
-	sessionID := "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
-	require.Equal(t, "ingest/"+sessionID+"/", ingestPrefixFromSourceKey("ingest/"+sessionID+"/source.mp4"))
-	require.Equal(t, "ingest/"+sessionID+"/", ingestPrefixFromSourceKey("ingest/"+sessionID+"/source.mkv"))
-	require.Empty(t, ingestPrefixFromSourceKey(""))
-	require.Empty(t, ingestPrefixFromSourceKey("source.mp4"))
-	require.Empty(t, ingestPrefixFromSourceKey("ingest/source.mp4"), "never delete the whole ingest/ prefix")
-	require.Empty(t, ingestPrefixFromSourceKey("clips/x/poster.jpg"))
-}
-
-// O domínio precisa dar o mesmo resultado para os mesmos casos. Veja
-// TestIngestPrefixFromSourceKey_SharedCases em internal/media.
-func TestIngestPrefixFromSourceKey_SharedCases(t *testing.T) {
-	for _, tc := range testutil.IngestPrefixCases() {
-		t.Run(tc.Name, func(t *testing.T) {
-			require.Equal(t, tc.Want, ingestPrefixFromSourceKey(tc.SourceKey))
-		})
-	}
-}
