@@ -587,10 +587,10 @@ func TestProcessJob_Publishing(t *testing.T) {
 		})
 	}
 
-	t.Run("failing to clear the destination or delete the source only warns", func(t *testing.T) {
+	t.Run("failing to delete the source only warns", func(t *testing.T) {
 		h := newJobHarness(t, pool, jobSeed{})
 		h.store.onOp = func(op string) error {
-			if strings.HasPrefix(op, "DELETE ") {
+			if strings.HasPrefix(op, "DELETE "+harnessIngestBucket+"/") {
 				return errors.New("storage unavailable")
 			}
 			return nil
@@ -600,7 +600,6 @@ func TestProcessJob_Publishing(t *testing.T) {
 
 		require.Equal(t, h.succeededState(), h.state(t))
 		require.Equal(t, []string{
-			"WARN limpar destino antes da publicação",
 			"WARN apagar original",
 			"INFO job de transcodificação concluído",
 		}, h.logs.recorded())
@@ -703,6 +702,55 @@ func TestProcessJob_PublishingInterruptions(t *testing.T) {
 		h.requireScratchRemoved(t)
 	})
 
+	// Sem essa ordem, o worker tentaria devolver à fila um job de outro. O
+	// banco recusaria, mas o log mostraria um erro que não existe.
+	t.Run("a job lost before publishing is abandoned even during the shutdown drain", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 1})
+		var newOwnerRows string
+		h.store.onOp = func(op string) error {
+			if strings.HasPrefix(op, "STAT ") {
+				newOwnerRows = h.takeOver(t)
+				h.sigterm()
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.NotEmpty(t, newOwnerRows, "the job was never taken over")
+		require.Equal(t, newOwnerRows, h.rows(t), "the new owner's rows must be untouched")
+		require.Equal(t, []string{
+			"WARN gravar progresso do job",
+			"WARN job abandonado: lease perdido antes da publicação",
+		}, h.logs.recorded())
+		require.Empty(t, h.store.writes(), "nothing may be published or deleted")
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
+	// Como nas outras etapas, qualquer erro depois do SIGTERM devolve o job à
+	// fila, mesmo antes do limite, que aqui é de 30s.
+	t.Run("an upload failure during the shutdown drain releases", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 2})
+		poster := "PUT " + h.mediaPath("poster.jpg")
+		h.store.onOp = func(op string) error {
+			if op == poster {
+				h.sigterm()
+				return errors.New("storage unavailable")
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.Equal(t, releasedState(2), h.state(t))
+		require.Empty(t, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
 	// O job já está na última tentativa: se a interrupção contasse como
 	// falha, ela seria definitiva.
 	t.Run("a drain timeout during the upload releases without counting the attempt", func(t *testing.T) {
@@ -761,4 +809,81 @@ func TestProcessJob_PublishingInterruptions(t *testing.T) {
 			h.requireScratchRemoved(t)
 		})
 	}
+}
+
+// Um erro do banco ao conferir o dono não prova nada: o job ainda pode ser
+// deste worker ou já ser de outro. Na dúvida, nada é apagado nem publicado.
+func TestProcessJob_OwnerCheckDatabaseError(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	newHarness := func(t *testing.T, attempts int, failErr error) *jobHarness {
+		t.Helper()
+		h := newJobHarness(t, pool, jobSeed{attempts: attempts})
+		repo := failingRepo{Repository: media.NewPostgresRepository(pool), failErr: failErr}
+		h.runner.media = media.NewService(repo, h.store, media.ServiceConfig{})
+		return h
+	}
+	requireNothingWritten := func(t *testing.T, h *jobHarness) {
+		t.Helper()
+		require.Empty(t, h.store.writes(), "nothing may be published or deleted")
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	}
+
+	for _, attempt := range []struct {
+		name     string
+		attempts int
+		want     jobState
+		metrics  map[string]float64
+	}{
+		{"below the attempt limit requeues", 0, requeuedState(1, msgEncodeFailed), nil},
+		{"on the last attempt is terminal", 2, failedState(msgEncodeFailed), terminalFailureMetrics(msgEncodeFailed)},
+	} {
+		t.Run(attempt.name, func(t *testing.T) {
+			h := newHarness(t, attempt.attempts, nil)
+
+			h.run()
+
+			require.Equal(t, attempt.want, h.state(t))
+			require.Equal(t, []string{"ERROR publicar resultado"}, h.logs.recorded())
+			h.requireMetrics(t, attempt.metrics)
+			requireNothingWritten(t, h)
+		})
+	}
+
+	// O job fica como estava, e o reaper o recupera quando o lease vencer.
+	t.Run("with the database still down leaves the job to the reaper", func(t *testing.T) {
+		h := newHarness(t, 2, errors.New("database unavailable"))
+
+		h.run()
+
+		require.Equal(t, jobState{
+			job: "running", attempts: 2, lockedBy: h.runner.id, hasLease: true, lastError: previousError,
+			asset: "transcoding", clip: "uploading",
+		}, h.state(t))
+		require.Equal(t, []string{
+			"ERROR publicar resultado",
+			"ERROR registrar falha do job",
+		}, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		requireNothingWritten(t, h)
+	})
+
+	t.Run("during the shutdown drain releases", func(t *testing.T) {
+		h := newHarness(t, 2, nil)
+		h.store.onOp = func(string) error {
+			h.sigterm()
+			return nil
+		}
+
+		h.run()
+
+		require.Equal(t, releasedState(2), h.state(t))
+		require.Empty(t, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		requireNothingWritten(t, h)
+	})
 }

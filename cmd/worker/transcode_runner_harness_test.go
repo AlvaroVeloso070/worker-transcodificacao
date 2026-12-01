@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -468,6 +469,24 @@ func (r *logRecorder) recorded() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.lines...)
+}
+
+// failingRepo é um Repository em que renovar o lease sempre falha, como num
+// erro do banco. Com failErr, registrar a falha do job também falha.
+type failingRepo struct {
+	media.Repository
+	failErr error
+}
+
+func (r failingRepo) HeartbeatTranscodeJob(context.Context, uuid.UUID, string, time.Duration) error {
+	return errors.New("database unavailable")
+}
+
+func (r failingRepo) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (bool, error) {
+	if r.failErr != nil {
+		return false, r.failErr
+	}
+	return r.Repository.FailTranscodeJob(ctx, jobID, workerID, message)
 }
 
 // memoryStore é um storage em memória que registra cada operação, como
