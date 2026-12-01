@@ -18,13 +18,13 @@ s3() { dc run --rm -T --no-deps aws "$@"; }
 metrica() { curl -fsS http://127.0.0.1:9090/metrics | awk -v nome="$1" '$1 == nome { print $2; achou = 1 } END { if (!achou) print 0 }'; }
 passo() { printf '\n== %s\n' "$1"; }
 falhar() { echo "FALHOU: $1" >&2; exit 1; }
-igual() { [ "$2" = "$3" ] || falhar "$1: esperado '$2', obtido '$3'"; echo "ok: $1 = $3"; }
+igual() { [[ "$2" = "$3" ]] || falhar "$1: esperado '$2', obtido '$3'"; echo "ok: $1 = $3"; }
 
 # aguardar DESCRIÇÃO SEGUNDOS COMANDO...: repete até dar certo ou dar o tempo.
 aguardar() {
   local descricao="$1" limite=$((SECONDS + $2)); shift 2
   until "$@"; do
-    [ "$SECONDS" -lt "$limite" ] || falhar "tempo esgotado: $descricao"
+    [[ "$SECONDS" -lt "$limite" ]] || falhar "tempo esgotado: $descricao"
     sleep 2
   done
   echo "ok: $descricao"
@@ -34,27 +34,27 @@ finalizar() {
   local codigo=$?
   dc ps -a > "$LOGS/containers.txt" 2>&1 || true
   dc logs --no-color > "$LOGS/servicos.log" 2>&1 || true
-  [ "$codigo" -eq 0 ] || tail -n 60 "$LOGS/servicos.log" >&2
+  [[ "$codigo" -eq 0 ]] || tail -n 60 "$LOGS/servicos.log" >&2
   dc down -v --remove-orphans > /dev/null 2>&1 || true
   rm -rf "$TRABALHO"
   exit "$codigo"
 }
 trap finalizar EXIT
 
-saudavel() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q worker)" 2>/dev/null)" = healthy ]; }
-sql_igual() { [ "$(sql "$1")" = "$2" ]; }
+saudavel() { [[ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q worker)" 2>/dev/null)" = healthy ]]; }
+sql_igual() { [[ "$(sql "$1")" = "$2" ]]; }
 enfileirar() { # enfileirar DIRETÓRIO ARQUIVO [opções]
   local dir="$1" arquivo="$2"; shift 2
   dc run --rm -T --no-deps -v "$dir:/entrada:ro,z" clipctl enqueue --file "/entrada/$arquivo" "$@"
 }
 campo() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 objetos() { s3 s3api list-objects-v2 --bucket "$1" --prefix "$2" --query 'Contents[].Key' --output text | tr '\t' '\n' | sed '/^None$/d;/^$/d'; }
-sem_objetos() { local lista; lista="$(objetos "$1" "$2")" && [ -z "$lista" ]; }
+sem_objetos() { local lista; lista="$(objetos "$1" "$2")" && [[ -z "$lista" ]]; }
 
 passo "Subindo o ambiente"
 dc down -v --remove-orphans > /dev/null 2>&1 || true
 # Todos os serviços usam a mesma imagem, então ela é construída uma vez só.
-[ "${SEM_BUILD:-0}" = 1 ] || dc build worker
+[[ "${SEM_BUILD:-0}" = 1 ]] || dc build worker
 dc up -d --no-build worker
 aguardar "worker saudável" 120 saudavel
 
@@ -62,7 +62,7 @@ passo "Sucesso: transcodificação completa"
 antes="$(metrica 'worker_transcode_jobs_total{outcome="success"}')"
 saida="$(enfileirar "$FIXTURES" sample.mp4 --duration 5)"
 clipe="$(campo clipId <<<"$saida")"; origem="$(campo sourceKey <<<"$saida")"
-[ -n "$clipe" ] && [ -n "$origem" ] || falhar "o clipctl não informou os IDs: $saida"
+[[ -n "$clipe" ]] && [[ -n "$origem" ]] || falhar "o clipctl não informou os IDs: $saida"
 aguardar "job concluído" 180 sql_igual "SELECT status FROM transcode_jobs WHERE clip_id = '$clipe'" succeeded
 igual "progresso" 100 "$(sql "SELECT progress FROM transcode_jobs WHERE clip_id = '$clipe'")"
 igual "mídia" ready "$(sql "SELECT status FROM media_assets WHERE clip_id = '$clipe'")"
