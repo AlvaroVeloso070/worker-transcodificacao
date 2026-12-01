@@ -425,19 +425,6 @@ docker pull ghcr.io/alvaroveloso070/worker-transcodificacao:2.0.0
 | Funções ainda acima dos limites | As duas `run`, `Load`, `claimLoop`, `ClaimTranscodeJob`, `ReapExpiredTranscodeLeases` e `ReapExpiredMediaDeletionLeases` |
 | `go:S8239` e `go:S5332` | Continuam abertos no Sonar; as [avaliações](analise-estatica.md#análise-dos-achados-do-sonar) estão na análise |
 
-## Como o trabalho foi feito
-
-- **Inteligência artificial:** a extração do código, a leitura, os testes, as refatorações, as correções, a pipeline e a documentação foram feitos com a ajuda do Claude
-  Code, da Anthropic. Os commits feitos com essa ajuda têm a linha
-  `Co-Authored-By: Claude`.
-- **Patches:** os PRs 13, 14 e 15 (R1, S1 e F3) foram preparados com a mesma
-  ajuda, como patches sem autor. ThiagoTelho fez os commits, iguais a esses
-  patches, e abriu os PRs.
-- **Contas:** ThiagoTelho abriu os PRs 13, 14 e 15. Os outros foram abertos pela
-  conta AlvaroVeloso070, que também fez todos os merges e atualizou as branches.
-  ThiagoTelho aprovou o PR 1 no GitHub. Depois, a branch só foi atualizada com a
-  `main`, e o texto não mudou.
-
 ## Como conferir
 
 - **Conferência final:** outro subagente do Claude Code seguiu o README num clone
