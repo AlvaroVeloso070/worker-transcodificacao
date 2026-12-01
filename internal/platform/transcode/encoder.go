@@ -511,31 +511,19 @@ func (e *Encoder) remuxVariantWithAudio(ctx context.Context, hlsDir string, vari
 		return fmt.Errorf("variant %q not found in ladder", target.Name)
 	}
 
-	cmd := exec.CommandContext(ctx, e.ffmpegPath,
+	return e.runFFmpeg(ctx,
 		"-hide_banner", "-nostdin", "-y",
 		"-i", filepath.Join(hlsDir, "master.m3u8"),
 		"-map", fmt.Sprintf("0:v:%d", videoIndex), "-map", "0:a:0",
 		"-c", "copy", "-movflags", "+faststart", out,
 	)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	return nil
 }
 
 func (e *Encoder) remux(ctx context.Context, in, out string) error {
-	cmd := exec.CommandContext(ctx, e.ffmpegPath,
+	return e.runFFmpeg(ctx,
 		"-hide_banner", "-nostdin", "-y",
 		"-i", in, "-c", "copy", "-movflags", "+faststart", out,
 	)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	return nil
 }
 
 // remuxSourceWithMixedAudio gera o mezanino a partir de um original com 2 ou
@@ -552,6 +540,13 @@ func (e *Encoder) remuxSourceWithMixedAudio(ctx context.Context, p EncodeParams,
 	args = append(args, mapArgs...)
 	args = append(args, "-movflags", "+faststart", out)
 
+	return e.runFFmpeg(ctx, args...)
+}
+
+// runFFmpeg executa o ffmpeg com args e espera o fim. Se ele falhar, o erro
+// inclui o que ele escreveu em stderr. encodeLadder não usa esta função
+// porque também precisa ler o progresso em stdout.
+func (e *Encoder) runFFmpeg(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, e.ffmpegPath, args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -583,11 +578,8 @@ func (e *Encoder) poster(ctx context.Context, p EncodeParams) (relPath string, f
 func (e *Encoder) reencodeUserPoster(ctx context.Context, p EncodeParams) (string, error) {
 	dest := filepath.Join(p.OutputDir, "poster.jpg")
 	args := buildPosterReencodeArgs(p.UserPosterPath, dest, p.SourceWidth, p.SourceHeight)
-	cmd := exec.CommandContext(ctx, e.ffmpegPath, args...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("reencode user poster: %w: %s", err, strings.TrimSpace(stderr.String()))
+	if err := e.runFFmpeg(ctx, args...); err != nil {
+		return "", fmt.Errorf("reencode user poster: %w", err)
 	}
 	return "poster.jpg", nil
 }
@@ -609,15 +601,12 @@ func buildPosterReencodeArgs(srcPath, destPath string, sourceWidth, sourceHeight
 func (e *Encoder) extractPoster(ctx context.Context, p EncodeParams) (string, error) {
 	seek := p.SourceDurationSeconds * 0.1
 	dest := filepath.Join(p.OutputDir, "poster.jpg")
-	cmd := exec.CommandContext(ctx, e.ffmpegPath,
+	if err := e.runFFmpeg(ctx,
 		"-hide_banner", "-nostdin", "-y",
 		"-ss", formatSeconds(seek), "-i", p.InputPath,
 		"-frames:v", "1", "-update", "1", "-q:v", "2", dest,
-	)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("extract poster: %w: %s", err, strings.TrimSpace(stderr.String()))
+	); err != nil {
+		return "", fmt.Errorf("extract poster: %w", err)
 	}
 	return "poster.jpg", nil
 }
