@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,12 +19,18 @@ type resultPublisher struct {
 }
 
 // publish limpa o destino, publica nele os arquivos de outputDir e devolve o
-// total de bytes publicados.
-func (p *resultPublisher) publish(ctx context.Context, job media.TranscodeJob, outputDir string, result transcode.Result, log *slog.Logger) (int64, error) {
+// total de bytes publicados. confirmOwner roda logo antes da limpeza, que
+// apagaria os arquivos de um novo dono. Se ela ou a limpeza falhar, nada é
+// publicado.
+func (p *resultPublisher) publish(ctx context.Context, job media.TranscodeJob, outputDir string, result transcode.Result, confirmOwner func(context.Context) error) (int64, error) {
+	if err := confirmOwner(ctx); err != nil {
+		return 0, fmt.Errorf("confirm job owner: %w", err)
+	}
 	// Idempotência: uma tentativa anterior pode ter parado no meio da
-	// publicação. Limpar o destino antes evita que sobrem segmentos dela.
+	// publicação. Limpar o destino antes evita que sobrem segmentos dela, e
+	// por isso não dá para publicar se a limpeza falhar.
 	if err := p.blobs.DeletePrefix(ctx, p.bucket, job.StoragePrefix); err != nil {
-		log.Warn("limpar destino antes da publicação", "error", err)
+		return 0, fmt.Errorf("clear destination %s: %w", job.StoragePrefix, err)
 	}
 
 	return p.upload(ctx, job, outputDir, result)

@@ -125,8 +125,10 @@ func (s *Service) CompleteTranscodeJob(ctx context.Context, jobID, clipID uuid.U
 // FailTranscodeJob registra em jobID uma tentativa que falhou. Abaixo do
 // limite, o job volta para a fila com um intervalo maior (terminal=false).
 // No limite, a falha é definitiva, e a mídia e o clipe passam para failed.
-func (s *Service) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, message string) (bool, error) {
-	terminal, err := s.repo.FailTranscodeJob(ctx, jobID, message)
+// workerID ainda precisa ter o lease, pelo mesmo motivo de
+// RecordTranscodeProgress.
+func (s *Service) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (bool, error) {
+	terminal, err := s.repo.FailTranscodeJob(ctx, jobID, workerID, message)
 	if err != nil {
 		if errors.Is(err, ErrTranscodeJobNotFound) {
 			return false, err
@@ -256,9 +258,9 @@ func (s *Service) ProcessDeletionQueue(ctx context.Context, workerID string) (su
 	return succeeded, failed, nil
 }
 
-// ReapExpiredMediaDeletionLeases registra uma falha em cada exclusão cujo
-// lease venceu antes do fim, recuperando as de um worker que caiu no meio
-// do lote. Abaixo de maxDeletionReapAttempts, ela volta para a fila; no
+// ReapExpiredMediaDeletionLeases conta um lease vencido em cada exclusão
+// cujo lease venceu antes do fim, recuperando as de um worker que caiu no
+// meio do lote. Abaixo de maxDeletionReapAttempts, ela volta para a fila; no
 // limite, passa para 'failed', o único estado final de falha desta fila.
 func (s *Service) ReapExpiredMediaDeletionLeases(ctx context.Context) (reaped, deadLettered int, err error) {
 	reaped, deadLettered, err = s.repo.ReapExpiredMediaDeletionLeases(ctx)

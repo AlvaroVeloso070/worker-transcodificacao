@@ -30,10 +30,12 @@ type Deletion struct {
 const maxDeletionBackoff = time.Hour
 
 // nextDeletionRunAfter calcula quando uma exclusão que falhou pode ser
-// repetida. Usa a fórmula de nextRunAfter (2^attempts * 30s), com a espera
-// limitada a maxDeletionBackoff.
-func nextDeletionRunAfter(attempts int16) time.Time {
-	shift := attempts
+// repetida. count é o número de falhas comuns (attempts) ou de leases
+// vencidos (expired_leases), conforme o que acabou de acontecer. Usa a
+// fórmula de nextRunAfter (2^count * 30s), com a espera limitada a
+// maxDeletionBackoff.
+func nextDeletionRunAfter(count int16) time.Time {
+	shift := count
 	if shift > 12 { // 2^12*30s ≈ 34h, já bem acima de maxDeletionBackoff;
 		shift = 12 // o limite também evita overflow no deslocamento.
 	}

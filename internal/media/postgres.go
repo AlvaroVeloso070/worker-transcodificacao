@@ -286,16 +286,20 @@ func applyTranscodeFailureLocked(ctx context.Context, tx pgx.Tx, jobID, clipID u
 	return true, nil
 }
 
-// FailTranscodeJob implementa Repository. terminal só é true quando o job
-// passa para 'failed', na terceira tentativa.
-func (r *PostgresRepository) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, message string) (bool, error) {
+// FailTranscodeJob implementa Repository. Confere locked_by e status ao
+// travar a linha: um worker que perdeu o lease não pode contar a própria
+// falha no job do novo dono, e um job concluído não pode voltar para a fila.
+// terminal só é true quando o job passa para 'failed', na terceira tentativa.
+func (r *PostgresRepository) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (bool, error) {
 	var terminal bool
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		var clipID uuid.UUID
 		var attempts int16
 		if err := tx.QueryRow(ctx, `
-			SELECT clip_id, attempts FROM transcode_jobs WHERE id = $1 FOR UPDATE`,
-			jobID,
+			SELECT clip_id, attempts FROM transcode_jobs
+			WHERE id = $1 AND locked_by = $2 AND status = 'running'
+			FOR UPDATE`,
+			jobID, workerID,
 		).Scan(&clipID, &attempts); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrTranscodeJobNotFound
@@ -528,14 +532,14 @@ const maxDeletionReapAttempts = 3
 
 // ReapExpiredMediaDeletionLeases implementa Repository. Tem a mesma
 // estrutura de ReapExpiredTranscodeLeases: trava as linhas com SKIP LOCKED,
-// incrementa attempts e devolve cada uma à fila ou, em
-// maxDeletionReapAttempts, a passa para 'failed'. É o único caminho para
-// 'failed' nesta fila; as falhas comuns são repetidas para sempre, de
-// propósito.
+// incrementa expired_leases e devolve cada uma à fila ou, em
+// maxDeletionReapAttempts, a passa para 'failed'. Não altera attempts, que
+// conta só as falhas comuns. É o único caminho para 'failed' nesta fila; as
+// falhas comuns são repetidas para sempre, de propósito.
 func (r *PostgresRepository) ReapExpiredMediaDeletionLeases(ctx context.Context) (reaped, deadLettered int, err error) {
 	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, attempts FROM media_deletions
+			SELECT id, expired_leases FROM media_deletions
 			WHERE status = 'running' AND lease_expires_at < now()
 			FOR UPDATE SKIP LOCKED`,
 		)
@@ -543,13 +547,13 @@ func (r *PostgresRepository) ReapExpiredMediaDeletionLeases(ctx context.Context)
 			return fmt.Errorf("select expired media deletion leases: %w", err)
 		}
 		type expiredDeletion struct {
-			id       uuid.UUID
-			attempts int16
+			id            uuid.UUID
+			expiredLeases int16
 		}
 		var expired []expiredDeletion
 		for rows.Next() {
 			var e expiredDeletion
-			if err := rows.Scan(&e.id, &e.attempts); err != nil {
+			if err := rows.Scan(&e.id, &e.expiredLeases); err != nil {
 				rows.Close()
 				return fmt.Errorf("scan expired media deletion lease: %w", err)
 			}
@@ -561,14 +565,15 @@ func (r *PostgresRepository) ReapExpiredMediaDeletionLeases(ctx context.Context)
 		rows.Close()
 
 		for _, e := range expired {
-			attempts := e.attempts + 1
-			if attempts < maxDeletionReapAttempts {
+			expiredLeases := e.expiredLeases + 1
+			if expiredLeases < maxDeletionReapAttempts {
+				// Espera 1 min e depois 2: falha comum não torna outra queda mais provável.
 				if _, err := tx.Exec(ctx, `
 					UPDATE media_deletions
-					SET status = 'queued', attempts = $1, run_after = $2,
+					SET status = 'queued', expired_leases = $1, run_after = $2,
 					    locked_by = NULL, lease_expires_at = NULL, last_error = $3
 					WHERE id = $4`,
-					attempts, nextDeletionRunAfter(attempts), reapedDeletionMessage, e.id,
+					expiredLeases, nextDeletionRunAfter(expiredLeases), reapedDeletionMessage, e.id,
 				); err != nil {
 					return fmt.Errorf("requeue reaped media deletion %s: %w", e.id, err)
 				}
@@ -578,9 +583,9 @@ func (r *PostgresRepository) ReapExpiredMediaDeletionLeases(ctx context.Context)
 
 			if _, err := tx.Exec(ctx, `
 				UPDATE media_deletions
-				SET status = 'failed', attempts = $1, locked_by = NULL, lease_expires_at = NULL, last_error = $2
+				SET status = 'failed', expired_leases = $1, locked_by = NULL, lease_expires_at = NULL, last_error = $2
 				WHERE id = $3`,
-				attempts, reapedDeletionMessage, e.id,
+				expiredLeases, reapedDeletionMessage, e.id,
 			); err != nil {
 				return fmt.Errorf("dead-letter reaped media deletion %s: %w", e.id, err)
 			}

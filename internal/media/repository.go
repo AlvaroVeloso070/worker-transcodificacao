@@ -36,8 +36,9 @@ type Repository interface {
 	// (nextRunAfter) e a mídia para queued (terminal=false). No limite, job,
 	// mídia e clipe passam para 'failed', e message é o erro mostrado ao
 	// usuário (terminal=true). Com terminal, o worker não precisa consultar
-	// o banco de novo.
-	FailTranscodeJob(ctx context.Context, jobID uuid.UUID, message string) (terminal bool, err error)
+	// o banco de novo. Devolve ErrTranscodeJobNotFound, sem mudar nada, se o
+	// job não estiver mais em execução em nome de workerID.
+	FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (terminal bool, err error)
 	// ReleaseTranscodeJob devolve à fila um job em andamento sem contar uma
 	// tentativa, no desligamento do worker, e a mídia volta para queued.
 	// Devolve ErrTranscodeJobNotFound se o lease não for mais de workerID.
@@ -66,11 +67,12 @@ type Repository interface {
 	// definitiva, porque um arquivo que sobra continua ocupando espaço. Só
 	// ReapExpiredMediaDeletionLeases pode levar uma linha a 'failed'.
 	FailDeletion(ctx context.Context, id uuid.UUID, message string) error
-	// ReapExpiredMediaDeletionLeases registra uma falha em cada exclusão em
-	// execução com lease vencido, recuperando as de um worker que caiu no
-	// meio do lote. Abaixo de maxDeletionReapAttempts, ela volta para a fila;
-	// no limite, passa para 'failed'. reaped conta todas as linhas tratadas;
-	// deadLettered, só as que falharam de vez.
+	// ReapExpiredMediaDeletionLeases conta um lease vencido em cada exclusão
+	// em execução cujo lease venceu, recuperando as de um worker que caiu no
+	// meio do lote. Essa contagem é separada da de FailDeletion. Abaixo de
+	// maxDeletionReapAttempts, a exclusão volta para a fila; no limite, passa
+	// para 'failed'. reaped conta todas as linhas tratadas; deadLettered, só
+	// as que falharam de vez.
 	ReapExpiredMediaDeletionLeases(ctx context.Context) (reaped, deadLettered int, err error)
 	// CountPendingMediaDeletions alimenta worker_media_deletion_queue_depth
 	// com as exclusões na fila ou em execução.
