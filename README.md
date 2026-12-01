@@ -8,6 +8,9 @@ Projeto final da disciplina **Implantação e Entrega de Software** (2026/2),
 Engenharia de Software, Instituto de Informática da UFG. Professora: Sofia Costa
 Paiva.
 
+**O [relatório](docs/relatorio.md) mostra as 8 etapas do trabalho e as
+evidências.**
+
 O código foi extraído de um projeto maior, o ClipVault. Veja em
 [docs/origem.md](docs/origem.md) o que foi aproveitado, removido e criado.
 
@@ -59,7 +62,8 @@ Se ele existir, mas faltar alguma variável, o script mostra quais são
 necessárias. O `docker compose config` mostra as credenciais, então não publique
 a saída dele.
 
-Quando o `worker` aparecer como `healthy`, envie um vídeo MP4, MOV ou MKV. Este
+Se preciso, repita o `docker compose ps` até o `worker` aparecer como `healthy`.
+Depois, envie um vídeo MP4, MOV ou MKV. Este
 exemplo usa um dos vídeos de teste do repositório:
 
 ```bash
@@ -68,17 +72,23 @@ docker compose run --rm \
   clipctl enqueue --file /entrada/sample.mp4 --duration 5
 ```
 
-O comando mostra o `clipId`. Use-o para acompanhar o processamento ou apagar o
-clipe. Em `status`, `"Status":"ready"` indica que o vídeo está pronto.
+O comando mostra o `clipId`. Para acompanhar o processamento ou apagar o clipe,
+use esse valor no lugar de `ID`. Em `status`, `"Status":"ready"` indica que o
+vídeo está pronto.
 
 ```bash
 docker compose run --rm clipctl status --clip ID
 docker compose run --rm clipctl delete --clip ID
 ```
 
+O `delete` não mostra nada quando dá certo, e os arquivos são apagados em segundo
+plano. O worker consulta a fila de exclusão a cada minuto. **Depois da exclusão, o
+`status` ainda mostra `ready`**, então não serve para confirmá-la.
+
 O worker roda sem root (UID 65532), então esse usuário precisa conseguir ler o
 vídeo. As métricas ficam em <http://localhost:9090/metrics>. Use `make logs`
-para ver os logs e `make down` para parar o ambiente.
+para ver os logs e `make down` para parar o ambiente. O próximo `make up` começa
+com um ambiente vazio: os volumes antigos continuam no disco, mas não são usados.
 
 ### Se a senha do banco não for aceita
 
@@ -106,8 +116,8 @@ usa as chaves novas sem perder os arquivos. Nada é apagado. Se você ainda tive
 | Comando | O que faz | Precisa de |
 | --- | --- | --- |
 | `make test-rapido` | Testes que não usam serviços externos | Go |
-| `make test` | Todos os testes, com detector de condições de corrida | Go, Docker, FFmpeg com `libx264` |
-| `make cobertura` | Todos os testes, com a cobertura em `coverage.out` | Go, Docker, FFmpeg com `libx264` |
+| `make test` | Todos os testes, com detector de condições de corrida | Go, compilador C, Docker, FFmpeg com `libx264` |
+| `make cobertura` | Todos os testes, com a cobertura em `coverage.out` | Go, compilador C, Docker, FFmpeg com `libx264` |
 | `make e2e` | Sobe o ambiente e testa o fluxo completo | Docker, `curl` |
 | `make lint` | `gofmt` e golangci-lint | Go |
 | `make vulnerabilidades` | Vulnerabilidades conhecidas (govulncheck) | Go |
@@ -142,7 +152,7 @@ Veja em [docs/pipeline.md](docs/pipeline.md) cada etapa e o motivo das escolhas.
 | `internal/testutil` | Containers e dados dos testes de integração |
 | `db` | Migrations e consultas do sqlc |
 | `scripts` | Criação do `.env`, teste de ponta a ponta, coleta das medições e geração dos vídeos de teste |
-| `docs` | Documentação do trabalho: [origem do código](docs/origem.md), [leitura](docs/leitura-de-codigo.md), [análise estática](docs/analise-estatica.md) e [pipeline](docs/pipeline.md), além dos dados das medições |
+| `docs` | Documentação do trabalho: [relatório](docs/relatorio.md), [origem do código](docs/origem.md), [leitura](docs/leitura-de-codigo.md), [análise estática](docs/analise-estatica.md) e [pipeline](docs/pipeline.md), além dos dados das medições |
 
 ## Configuração
 
