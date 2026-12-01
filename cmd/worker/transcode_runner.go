@@ -230,10 +230,8 @@ func (r *TranscodeRunner) processJob(ctx context.Context, job media.TranscodeJob
 		return
 	}
 
-	totalBytes, err := r.publisher.publish(context.Background(), job, paths.outputDir, result, log)
-	if err != nil {
-		log.Error("publicar resultado", "error", err)
-		r.failJob(context.Background(), job.ID, msgEncodeFailed)
+	totalBytes, ok := r.publishResult(ctx, jobCtx, job, paths.outputDir, result, log)
+	if !ok {
 		return
 	}
 
@@ -262,10 +260,13 @@ type jobPaths struct {
 // startJobContext cria jobCtx e inicia o heartbeat e o shutdownWatcher do
 // job. Quem chama precisa executar stop no fim do job, o que encerra os dois.
 //
-// jobCtx controla as etapas que dependem do lease: download, análise e
-// codificação. Se o heartbeatLoop não conseguir mais provar que este worker
-// é o dono do job, ele cancela o contexto com errHeartbeatLost. Isso encerra
-// o ffmpeg em vez de gastar CPU num job que já pode ser de outro worker.
+// jobCtx controla as etapas que dependem do lease: download, análise,
+// codificação e publicação. Se o heartbeatLoop não conseguir mais provar que
+// este worker é o dono do job, ele cancela o contexto com errHeartbeatLost.
+// Isso interrompe a etapa em andamento, em vez de gastar CPU ou mexer nos
+// arquivos de um job que já pode ser de outro worker. A conclusão e a remoção
+// do original não usam jobCtx: a transação da conclusão confere o dono, e o
+// original só é apagado depois dela.
 //
 // jobCtx e heartbeatCtx partem de context.Background(), e não de ctx, de
 // propósito: ctx representa o SIGTERM do processo, e um job em andamento
@@ -365,6 +366,37 @@ func (r *TranscodeRunner) encodeSource(ctx, jobCtx context.Context, job media.Tr
 		return transcode.Result{}, false
 	}
 	return result, true
+}
+
+// publishResult publica os arquivos de outputDir e devolve o total de bytes.
+// Devolve false se o job terminou aqui, já com a falha ou a interrupção
+// tratada.
+//
+// Antes de apagar qualquer coisa, o heartbeat confere no banco, e não só em
+// jobCtx, se o job ainda é deste worker: a perda do lease pode não ter sido
+// percebida ainda. Se a conferência falhar por um erro do banco, não há prova
+// de que o job ainda é dele, então nada é apagado nem publicado, e o caso é
+// tratado como uma falha comum. failJob só registra a falha se o job ainda
+// for deste worker; se o banco continuar fora do ar, o reaper recupera o job.
+func (r *TranscodeRunner) publishResult(ctx, jobCtx context.Context, job media.TranscodeJob, outputDir string, result transcode.Result, log *slog.Logger) (int64, bool) {
+	totalBytes, err := r.publisher.publish(jobCtx, job, outputDir, result, func(ctx context.Context) error {
+		return r.media.HeartbeatTranscodeJob(ctx, job.ID, r.id)
+	})
+	if err == nil {
+		return totalBytes, true
+	}
+	// Vem antes de handleInterruption: com o job já perdido, não há o que
+	// devolver à fila, nem no desligamento.
+	if errors.Is(err, media.ErrTranscodeJobNotFound) {
+		log.Warn("job abandonado: lease perdido antes da publicação", "error", err)
+		return 0, false
+	}
+	if r.handleInterruption(ctx, jobCtx, job.ID, log, "job abandonado: lease perdido, publicação interrompida", err) {
+		return 0, false
+	}
+	log.Error("publicar resultado", "error", err)
+	r.failJob(context.Background(), job.ID, msgEncodeFailed)
+	return 0, false
 }
 
 // progressRecorder devolve a função que grava no banco o progresso da
@@ -533,8 +565,8 @@ func (r *TranscodeRunner) shutdownWatcher(ctx, jobCtx context.Context, cancelJob
 
 // heartbeatLoop renova o lease de jobID a cada r.heartbeatInterval. Se a
 // renovação falhar, este worker não consegue mais provar que é o dono do
-// job, e outro pode já tê-lo pego. Por isso cancela jobCtx, o que encerra o
-// ffmpeg, e para, porque não há mais o que renovar.
+// job, e outro pode já tê-lo pego. Por isso cancela jobCtx, o que interrompe
+// a etapa em andamento, e para, porque não há mais o que renovar.
 func (r *TranscodeRunner) heartbeatLoop(ctx context.Context, jobID uuid.UUID, log *slog.Logger, cancelJob context.CancelCauseFunc) {
 	ticker := time.NewTicker(r.heartbeatInterval)
 	defer ticker.Stop()

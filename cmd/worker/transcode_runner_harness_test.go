@@ -5,12 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,6 +194,18 @@ func waitDone(t *testing.T, done <-chan struct{}) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("processJob never returned after being interrupted")
 	}
+}
+
+// waitGoroutine espera até haver want goroutines no método do runner.
+// heartbeatLoop e shutdownWatcher cancelam jobCtx antes de terminar, então
+// esperar o fim de uma delas garante que o cancelamento já aconteceu.
+func waitGoroutine(t *testing.T, method string, want int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		return bytes.Count(stacks, []byte("(*TranscodeRunner)."+method+"(")) == want
+	}, 5*time.Second, 5*time.Millisecond, "want %d goroutine(s) in %s", want, method)
 }
 
 func (h *jobHarness) stubFFprobe(t *testing.T, script string) {
@@ -455,6 +469,36 @@ func (r *logRecorder) recorded() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.lines...)
+}
+
+// failingRepo é um Repository em que renovar o lease sempre falha, como num
+// erro do banco. Com failErr, registrar a falha do job também falha.
+type failingRepo struct {
+	media.Repository
+	failErr error
+}
+
+func (r failingRepo) HeartbeatTranscodeJob(context.Context, uuid.UUID, string, time.Duration) error {
+	return errors.New("database unavailable")
+}
+
+func (r failingRepo) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (bool, error) {
+	if r.failErr != nil {
+		return false, r.failErr
+	}
+	return r.Repository.FailTranscodeJob(ctx, jobID, workerID, message)
+}
+
+// heartbeatHookRepo é um Repository que chama onHeartbeat durante cada
+// renovação do lease e só depois a executa no banco, com o mesmo contexto.
+type heartbeatHookRepo struct {
+	media.Repository
+	onHeartbeat func(ctx context.Context)
+}
+
+func (r heartbeatHookRepo) HeartbeatTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID string, leaseDuration time.Duration) error {
+	r.onHeartbeat(ctx)
+	return r.Repository.HeartbeatTranscodeJob(ctx, jobID, workerID, leaseDuration)
 }
 
 // memoryStore é um storage em memória que registra cada operação, como
