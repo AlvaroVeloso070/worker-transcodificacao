@@ -1,0 +1,535 @@
+// Testes de processJob do início ao fim: o que cada saída deixa no banco, no
+// storage, no disco, no log e nas métricas. O banco é real; o storage, o
+// ffprobe e o ffmpeg são simulados, para o teste escolher onde e como cada
+// etapa termina. O processamento com o ffmpeg real fica em
+// transcode_runner_test.go.
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/AlvaroVeloso070/worker-transcodificacao/internal/media"
+	"github.com/AlvaroVeloso070/worker-transcodificacao/internal/testutil"
+)
+
+// pipelineStep é uma etapa de processJob que pode falhar ou ser
+// interrompida.
+type pipelineStep struct {
+	name string
+	// fail prepara a etapa para falhar sozinha.
+	fail func(t *testing.T, h *jobHarness)
+	// block prepara a etapa para só terminar quando o contexto dela for
+	// cancelado. started diz se ela já começou.
+	block func(t *testing.T, h *jobHarness) (started func() bool)
+
+	failureLog     string
+	failureMessage string
+	abandonedLog   string
+}
+
+func pipelineSteps() []pipelineStep {
+	return []pipelineStep{
+		{
+			name: "download",
+			// A falha e a espera acontecem no meio do arquivo, quando parte
+			// dele já está no disco.
+			fail: func(_ *testing.T, h *jobHarness) {
+				h.store.wrapBody = func(_ context.Context, body io.Reader) io.Reader {
+					return io.MultiReader(body, iotest.ErrReader(errors.New("connection reset")))
+				}
+			},
+			block: func(_ *testing.T, h *jobHarness) func() bool {
+				var started atomic.Bool
+				h.store.wrapBody = func(ctx context.Context, body io.Reader) io.Reader {
+					return io.MultiReader(body, readerFunc(func([]byte) (int, error) {
+						started.Store(true)
+						<-ctx.Done()
+						return 0, ctx.Err()
+					}))
+				}
+				return started.Load
+			},
+			failureLog:     "ERROR baixar original",
+			failureMessage: msgUnprocessable,
+			abandonedLog:   "WARN job abandonado: lease perdido",
+		},
+		{
+			name: "probe",
+			fail: func(t *testing.T, h *jobHarness) {
+				h.stubFFprobe(t, "echo 'moov atom not found' >&2; exit 1")
+			},
+			block: func(t *testing.T, h *jobHarness) func() bool {
+				script, started := h.blockingStub()
+				h.stubFFprobe(t, script)
+				return started
+			},
+			failureLog:     "ERROR analisar original",
+			failureMessage: msgUnprocessable,
+			abandonedLog:   "WARN job abandonado: lease perdido",
+		},
+		{
+			name: "encode",
+			fail: func(t *testing.T, h *jobHarness) {
+				h.stubFFmpeg(t, "echo 'Conversion failed!' >&2; exit 1")
+			},
+			block: func(t *testing.T, h *jobHarness) func() bool {
+				script, started := h.blockingStub()
+				h.stubFFmpeg(t, script)
+				return started
+			},
+			failureLog:     "ERROR codificar",
+			failureMessage: msgEncodeFailed,
+			abandonedLog:   "WARN job abandonado: lease perdido, codificação cancelada",
+		},
+	}
+}
+
+// Cada etapa pode terminar com uma falha comum, com o desligamento do worker
+// ou com a perda do lease, e cada caso trata o job de um jeito: marca a
+// falha, devolve à fila ou não toca nele. Em todos, nada é publicado, o
+// original fica e o diretório temporário é removido.
+func TestProcessJob_StepOutcomes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	requireNothingWritten := func(t *testing.T, h *jobHarness) {
+		t.Helper()
+		require.Empty(t, h.store.writes(), "nothing may be published or deleted")
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	}
+
+	// startBlocked só retorna com a etapa em andamento, então a interrupção
+	// sempre acontece no meio dela.
+	startBlocked := func(t *testing.T, h *jobHarness, step pipelineStep) <-chan struct{} {
+		t.Helper()
+		started := step.block(t, h)
+		done := h.start(t)
+		require.Eventually(t, started, 20*time.Second, 5*time.Millisecond, "the step never started")
+		require.DirExists(t, h.jobScratchDir())
+		return done
+	}
+
+	for _, step := range pipelineSteps() {
+		t.Run(step.name, func(t *testing.T) {
+			t.Run("failure below the attempt limit requeues", func(t *testing.T) {
+				h := newJobHarness(t, pool, jobSeed{})
+				step.fail(t, h)
+
+				h.run()
+
+				require.Equal(t, requeuedState(1, step.failureMessage), h.state(t))
+				require.Equal(t, []string{step.failureLog}, h.logs.recorded())
+				h.requireMetrics(t, nil)
+				requireNothingWritten(t, h)
+			})
+
+			t.Run("failure on the last attempt is terminal", func(t *testing.T) {
+				h := newJobHarness(t, pool, jobSeed{attempts: 2})
+				step.fail(t, h)
+
+				h.run()
+
+				require.Equal(t, failedState(step.failureMessage), h.state(t))
+				require.Equal(t, []string{step.failureLog}, h.logs.recorded())
+				h.requireMetrics(t, terminalFailureMetrics(step.failureMessage))
+				requireNothingWritten(t, h)
+			})
+
+			// O job já está na última tentativa: se a interrupção contasse
+			// como falha, ela seria definitiva.
+			t.Run("shutdown releases without counting the attempt", func(t *testing.T) {
+				h := newJobHarness(t, pool, jobSeed{attempts: 2})
+				h.runner.shutdownDrainTimeout = 10 * time.Millisecond
+				done := startBlocked(t, h, step)
+
+				h.sigterm()
+				waitDone(t, done)
+
+				require.Equal(t, releasedState(2), h.state(t))
+				require.Empty(t, h.logs.recorded())
+				h.requireMetrics(t, nil)
+				requireNothingWritten(t, h)
+			})
+
+			t.Run("lost lease leaves the job to its new owner", func(t *testing.T) {
+				h := newJobHarness(t, pool, jobSeed{attempts: 1})
+				h.runner.heartbeatInterval = 10 * time.Millisecond
+				done := startBlocked(t, h, step)
+
+				newOwnerRows := h.takeOver(t)
+				waitDone(t, done)
+
+				require.Equal(t, newOwnerRows, h.rows(t), "the new owner's rows must be untouched")
+				// O log mostra que o worker nem tentou alterar o job, mesmo que
+				// o banco fosse recusar a tentativa.
+				require.Equal(t, []string{
+					"WARN heartbeat falhou, cancelando o job em andamento",
+					step.abandonedLog,
+				}, h.logs.recorded())
+				h.requireMetrics(t, nil)
+				requireNothingWritten(t, h)
+			})
+
+			// Depois do SIGTERM, qualquer erro devolve o job à fila, porque
+			// classifyJobInterruption só verifica se ctx terminou. O limite de
+			// 30s não vence aqui: quem encerra a etapa é a própria falha.
+			t.Run("failure during the shutdown drain releases", func(t *testing.T) {
+				h := newJobHarness(t, pool, jobSeed{attempts: 2})
+				step.fail(t, h)
+				h.store.onOp = func(string) error {
+					h.sigterm()
+					return nil
+				}
+
+				h.run()
+
+				require.Equal(t, releasedState(2), h.state(t))
+				require.Empty(t, h.logs.recorded())
+				h.requireMetrics(t, nil)
+				requireNothingWritten(t, h)
+			})
+		})
+	}
+}
+
+// Falhas fora das três etapas acima. Todas usam a última tentativa, para a
+// mensagem chegar também a media_assets e às métricas.
+func TestProcessJob_OtherFailures(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	probeResult := func(json string) func(*testing.T, *jobHarness) {
+		return func(t *testing.T, h *jobHarness) {
+			h.stubFFprobe(t, "printf '%s' '"+json+"'")
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		seed    jobSeed
+		arrange func(t *testing.T, h *jobHarness)
+		log     string
+		message string
+	}{
+		{
+			name: "no video stream",
+			arrange: probeResult(`{"streams":[{"codec_type":"audio"}],` +
+				`"format":{"duration":"4.6","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`),
+			log:     "WARN original sem vídeo",
+			message: msgNoVideo,
+		},
+		{
+			// O container é conferido primeiro, então um arquivo recusado
+			// nunca recebe a mensagem de arquivo sem vídeo.
+			name: "unsupported container without video",
+			arrange: probeResult(`{"streams":[{"codec_type":"audio"}],` +
+				`"format":{"duration":"4.6","format_name":"hls"}}`),
+			log:     "WARN container do original recusado",
+			message: msgUnprocessable,
+		},
+		{
+			name:    "probed duration differs from the declared one",
+			seed:    jobSeed{declaredSeconds: 10},
+			arrange: func(*testing.T, *jobHarness) {}, // o vídeo padrão tem 4,6s
+			log:     "WARN duração medida diferente da declarada",
+			message: msgUnprocessable,
+		},
+		{
+			name: "scratch directory cannot be created",
+			arrange: func(t *testing.T, h *jobHarness) {
+				notADir := filepath.Join(t.TempDir(), "arquivo")
+				require.NoError(t, os.WriteFile(notADir, nil, 0o644))
+				h.runner.scratchDir = notADir
+			},
+			log:     "ERROR criar diretório temporário",
+			message: msgInternalError,
+		},
+		{
+			name: "panic",
+			arrange: func(_ *testing.T, h *jobHarness) {
+				// Só no download: um panic também na limpeza derrubaria o
+				// processo de teste, e o erro não apareceria nas verificações.
+				h.store.onOp = func(op string) error {
+					if strings.HasPrefix(op, "GET ") {
+						panic("storage com defeito")
+					}
+					return nil
+				}
+			},
+			log:     "ERROR panic durante o job",
+			message: msgInternalError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.seed.attempts = 2
+			h := newJobHarness(t, pool, tc.seed)
+			tc.arrange(t, h)
+
+			h.run()
+
+			require.Equal(t, failedState(tc.message), h.state(t))
+			require.Equal(t, []string{tc.log}, h.logs.recorded())
+			h.requireMetrics(t, terminalFailureMetrics(tc.message))
+			require.Empty(t, h.ffmpegCalls(t), "ffmpeg must never read a source that was refused")
+			require.Empty(t, h.store.writes(), "nothing may be published or deleted")
+			h.requireSourceKept(t)
+			h.requireScratchRemoved(t)
+		})
+	}
+}
+
+func TestProcessJob_Shutdown(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	t.Run("before the first step releases without downloading", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 2})
+		h.sigterm()
+
+		h.run()
+
+		require.Equal(t, releasedState(2), h.state(t))
+		require.Empty(t, h.store.recordedOps(), "the source must not even be downloaded")
+		require.Empty(t, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireScratchRemoved(t)
+	})
+
+	// Nenhuma etapa, do download à publicação, pode usar o contexto do
+	// processo: com ele já cancelado, a etapa falharia na hora.
+	t.Run("a job that finishes within the drain timeout completes", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{})
+		h.store.onOp = func(string) error {
+			h.sigterm()
+			return nil
+		}
+
+		h.run()
+
+		require.Equal(t, h.succeededState(), h.state(t))
+		require.Equal(t, []string{"INFO job de transcodificação concluído"}, h.logs.recorded())
+		h.requireMetrics(t, successMetrics())
+		h.requireScratchRemoved(t)
+	})
+}
+
+// Da codificação concluída ao fim do job.
+func TestProcessJob_Publishing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	t.Run("clears, uploads, completes and only then deletes the source", func(t *testing.T) {
+		// A declarada está dentro da tolerância, e o valor gravado é o medido.
+		h := newJobHarness(t, pool, jobSeed{declaredSeconds: 6})
+		staleSegment := h.mediaPath("hls/720p30/seg-99999.m4s")
+		h.store.objects[staleSegment] = "segmento de uma tentativa anterior"
+
+		// Cada operação leva o estado do job no banco, para mostrar quando ele
+		// foi concluído.
+		type event struct {
+			op       string
+			status   string
+			progress int
+		}
+		var events []event
+		h.store.onOp = func(op string) error {
+			if isWrite(op) {
+				e := event{op: op}
+				require.NoError(t, pool.QueryRow(context.Background(),
+					`SELECT status, progress FROM transcode_jobs WHERE id = $1`, h.job.ID,
+				).Scan(&e.status, &e.progress))
+				events = append(events, e)
+			}
+			return nil
+		}
+
+		h.run()
+
+		published := []string{
+			"mezzanine.mp4",
+			"poster.jpg",
+			"hls/720p30/init.mp4", "hls/720p30/seg-00000.m4s",
+			"hls/480p30/init.mp4", "hls/480p30/seg-00000.m4s",
+			"hls/audio/init.mp4", "hls/audio/seg-00000.m4s",
+			"hls/720p30/index.m3u8", "hls/480p30/index.m3u8", "hls/audio/index.m3u8",
+			"hls/master.m3u8",
+		}
+		// O progresso gravado é só o primeiro: o segundo chega antes do
+		// intervalo mínimo entre gravações.
+		want := []event{{"DELETE " + h.mediaPath(""), "running", 52}}
+		var wantPaths []string
+		for _, relPath := range published {
+			want = append(want, event{"PUT " + h.mediaPath(relPath), "running", 52})
+			wantPaths = append(wantPaths, h.mediaPath(relPath))
+		}
+		sourceDir := harnessIngestBucket + "/" + media.IngestPrefixFromSourceKey(h.job.SourceKey)
+		want = append(want, event{"DELETE " + sourceDir, "succeeded", 100})
+		require.Equal(t, want, events)
+		require.ElementsMatch(t, wantPaths, h.store.paths(),
+			"only the new files may remain: neither the source nor the stale segment")
+
+		require.Equal(t, h.succeededState(), h.state(t))
+		require.Equal(t, []string{"INFO job de transcodificação concluído"}, h.logs.recorded())
+		h.requireMetrics(t, successMetrics())
+		h.requireScratchRemoved(t)
+
+		var totalBytes int64
+		for _, content := range h.store.objects {
+			totalBytes += int64(len(content))
+		}
+		rows, err := pool.Query(context.Background(), `
+			SELECT mezzanine_key, mezzanine_bytes, mezzanine_from_source, hls_master_key, poster_key,
+			       total_bytes, width, height, fps, duration_seconds, video_codec, audio_track_count
+			FROM media_assets WHERE clip_id = $1`, h.job.ClipID)
+		require.NoError(t, err)
+		asset, err := pgx.CollectExactlyOneRow(rows, pgx.RowToMap)
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{
+			"mezzanine_key":         h.job.StoragePrefix + "mezzanine.mp4",
+			"mezzanine_bytes":       int64(len("mezanino")),
+			"mezzanine_from_source": true,
+			"hls_master_key":        h.job.StoragePrefix + "hls/master.m3u8",
+			"poster_key":            h.job.StoragePrefix + "poster.jpg",
+			"total_bytes":           totalBytes,
+			"width":                 int32(1280),
+			"height":                int32(720),
+			"fps":                   int32(30),
+			"duration_seconds":      int32(5), // 4,6s arredondados
+			"video_codec":           "h264",
+			"audio_track_count":     int32(2),
+		}, asset)
+
+		rows, err = pool.Query(context.Background(), `
+			SELECT name, width, height, fps, bandwidth_bps, playlist_key, bytes
+			FROM media_renditions WHERE clip_id = $1 ORDER BY height DESC`, h.job.ClipID)
+		require.NoError(t, err)
+		renditions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[media.RenditionResult])
+		require.NoError(t, err)
+		renditionBytes := int64(len("init") + len("segmento") + len("playlist"))
+		require.Equal(t, []media.RenditionResult{
+			{
+				Name: "720p30", Width: 1280, Height: 720, FPS: 30, BandwidthBPS: 3_000_000,
+				PlaylistKey: h.job.StoragePrefix + "hls/720p30/index.m3u8", Bytes: renditionBytes,
+			},
+			{
+				Name: "480p30", Width: 854, Height: 480, FPS: 30, BandwidthBPS: 1_500_000,
+				PlaylistKey: h.job.StoragePrefix + "hls/480p30/index.m3u8", Bytes: renditionBytes,
+			},
+		}, renditions)
+	})
+
+	t.Run("the trim and the user poster reach ffmpeg", func(t *testing.T) {
+		trimStart, trimEnd := int32(500), int32(4250)
+		h := newJobHarness(t, pool, jobSeed{trimStartMs: &trimStart, trimEndMs: &trimEnd})
+		userPoster := harnessIngestBucket + "/" + media.IngestPrefixFromSourceKey(h.job.SourceKey) + "poster.jpg"
+		h.store.objects[userPoster] = "capa do usuário"
+
+		h.run()
+
+		require.Equal(t, h.succeededState(), h.state(t))
+		calls := h.ffmpegCalls(t)
+		require.Len(t, calls, 4, "ladder, two mezzanine candidates and the poster")
+		scratch := h.jobScratchDir()
+		require.Contains(t, calls[0], "-ss 0.500 -to 4.250 -i "+filepath.Join(scratch, "source.mp4")+" ")
+		require.Contains(t, calls[3], "-i "+filepath.Join(scratch, "user-poster.jpg")+" ")
+	})
+
+	for _, attempt := range []struct {
+		name     string
+		attempts int
+		want     jobState
+		metrics  map[string]float64
+	}{
+		{"below the attempt limit requeues", 0, requeuedState(1, msgEncodeFailed), nil},
+		{"on the last attempt is terminal", 2, failedState(msgEncodeFailed), terminalFailureMetrics(msgEncodeFailed)},
+	} {
+		t.Run("an upload failure "+attempt.name+" and keeps the source", func(t *testing.T) {
+			h := newJobHarness(t, pool, jobSeed{attempts: attempt.attempts})
+			poster := "PUT " + h.mediaPath("poster.jpg")
+			h.store.onOp = func(op string) error {
+				if op == poster {
+					return errors.New("storage unavailable")
+				}
+				return nil
+			}
+
+			h.run()
+
+			require.Equal(t, attempt.want, h.state(t))
+			require.Equal(t, []string{"ERROR publicar resultado"}, h.logs.recorded())
+			h.requireMetrics(t, attempt.metrics)
+			require.Equal(t, []string{
+				"DELETE " + h.mediaPath(""),
+				"PUT " + h.mediaPath("mezzanine.mp4"),
+				poster,
+			}, h.store.writes(), "the upload must stop at the first error")
+			h.requireSourceKept(t)
+			h.requireScratchRemoved(t)
+		})
+	}
+
+	t.Run("failing to clear the destination or delete the source only warns", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{})
+		h.store.onOp = func(op string) error {
+			if strings.HasPrefix(op, "DELETE ") {
+				return errors.New("storage unavailable")
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.Equal(t, h.succeededState(), h.state(t))
+		require.Equal(t, []string{
+			"WARN limpar destino antes da publicação",
+			"WARN apagar original",
+			"INFO job de transcodificação concluído",
+		}, h.logs.recorded())
+		h.requireMetrics(t, successMetrics())
+		h.requireScratchRemoved(t)
+	})
+
+	// O lease é perdido na última gravação e o heartbeat ainda não percebeu.
+	// Quem protege o novo dono é a conferência feita ao concluir o job. O
+	// original precisa ficar, porque o novo dono ainda vai usá-lo.
+	t.Run("a job taken over during the upload is not completed", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 1})
+		var newOwnerRows string
+		h.store.onOp = func(op string) error {
+			if op == "PUT "+h.mediaPath("hls/master.m3u8") {
+				newOwnerRows = h.takeOver(t)
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.NotEmpty(t, newOwnerRows, "the upload never reached the master playlist")
+		require.Equal(t, newOwnerRows, h.rows(t), "the new owner's rows must be untouched")
+		require.Equal(t, []string{"ERROR concluir job de transcodificação"}, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+}

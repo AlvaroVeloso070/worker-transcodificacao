@@ -5,6 +5,7 @@
 # Na pipeline, SEM_BUILD=1 garante que o teste use a imagem já construída.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+./scripts/preparar-env.sh
 
 LOGS="${E2E_LOGS:-tmp/e2e}"
 FIXTURES="$PWD/internal/platform/transcode/testdata"

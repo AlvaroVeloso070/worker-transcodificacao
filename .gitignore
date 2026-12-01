@@ -1,5 +1,7 @@
 .env
+.env.tmp.*
 coverage.out
 *.log
 /bin/
 /tmp/
+/medicao/

@@ -63,10 +63,15 @@ func TestTranscodeRunner_TwoRunners_ConcurrentClaim_EveryJobProcessedExactlyOnce
 		return NewTranscodeRunner(
 			pool, mediaSvc, blobs,
 			transcode.NewProber(testFFprobePath()), transcode.NewEncoder(testFFmpegPath()),
-			ingestBucket, mediaBucket, t.TempDir(),
-			1, 0,
-			testLadderConfig(),
-			30*time.Second,
+			TranscodeRunnerConfig{
+				IngestBucket:         ingestBucket,
+				MediaBucket:          mediaBucket,
+				ScratchDir:           t.TempDir(),
+				Concurrency:          1,
+				MinFreeBytes:         0,
+				LadderConfig:         testLadderConfig(),
+				ShutdownDrainTimeout: 30 * time.Second,
+			},
 		)
 	}
 	runnerA := newRunner()
