@@ -125,8 +125,10 @@ func (s *Service) CompleteTranscodeJob(ctx context.Context, jobID, clipID uuid.U
 // FailTranscodeJob registra em jobID uma tentativa que falhou. Abaixo do
 // limite, o job volta para a fila com um intervalo maior (terminal=false).
 // No limite, a falha é definitiva, e a mídia e o clipe passam para failed.
-func (s *Service) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, message string) (bool, error) {
-	terminal, err := s.repo.FailTranscodeJob(ctx, jobID, message)
+// workerID ainda precisa ter o lease, pelo mesmo motivo de
+// RecordTranscodeProgress.
+func (s *Service) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (bool, error) {
+	terminal, err := s.repo.FailTranscodeJob(ctx, jobID, workerID, message)
 	if err != nil {
 		if errors.Is(err, ErrTranscodeJobNotFound) {
 			return false, err

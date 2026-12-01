@@ -269,7 +269,7 @@ func TestPostgresRepository_FailTranscodeJob_BelowLimit_RequeuesWithBackoff(t *t
 	job, err := repo.ClaimTranscodeJob(ctx, "worker-1", 30*time.Minute)
 	require.NoError(t, err)
 
-	terminal, err := repo.FailTranscodeJob(ctx, job.ID, "ffprobe: no video stream")
+	terminal, err := repo.FailTranscodeJob(ctx, job.ID, "worker-1", "ffprobe: no video stream")
 	require.NoError(t, err)
 	require.False(t, terminal, "requeue is not a terminal failure")
 
@@ -304,7 +304,7 @@ func TestPostgresRepository_FailTranscodeJob_AtLimit_IsTerminal(t *testing.T) {
 	job, err := repo.ClaimTranscodeJob(ctx, "worker-1", 30*time.Minute)
 	require.NoError(t, err)
 
-	terminal, err := repo.FailTranscodeJob(ctx, job.ID, "ffmpeg exited with status 1")
+	terminal, err := repo.FailTranscodeJob(ctx, job.ID, "worker-1", "ffmpeg exited with status 1")
 	require.NoError(t, err)
 	require.True(t, terminal, "the 3rd attempt moves the job to failed")
 
@@ -325,6 +325,76 @@ func TestPostgresRepository_FailTranscodeJob_AtLimit_IsTerminal(t *testing.T) {
 	var clipStatus string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM clips WHERE id = $1`, clipID).Scan(&clipStatus))
 	require.Equal(t, "failed", clipStatus, "terminal transcode failure must set clips.status so admin clips.byStatus.failed includes it")
+}
+
+// Só o dono de um job em execução pode registrar uma falha nele. Fora isso,
+// nada muda, nem na última tentativa, quando a falha também mudaria a mídia
+// e o clipe.
+func TestPostgresRepository_FailTranscodeJob_NotRunningForWorker_ChangesNothing(t *testing.T) {
+	pool := testutil.NewDB(t)
+	repo := media.NewPostgresRepository(pool)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name     string
+		workerID string
+		// arrange muda o job, que worker-1 acabou de reivindicar.
+		arrange func(t *testing.T, job media.TranscodeJob)
+	}{
+		{
+			name:     "another worker owns the job",
+			workerID: "some-other-worker",
+			arrange:  func(*testing.T, media.TranscodeJob) {},
+		},
+		{
+			name:     "the job went back to the queue",
+			workerID: "worker-1",
+			arrange: func(t *testing.T, job media.TranscodeJob) {
+				require.NoError(t, repo.ReleaseTranscodeJob(ctx, job.ID, "worker-1"))
+			},
+		},
+		{
+			// Um job concluído mantém o dono, então só o status o protege.
+			name:     "the worker already completed the job",
+			workerID: "worker-1",
+			arrange: func(t *testing.T, job media.TranscodeJob) {
+				require.NoError(t, repo.CompleteTranscodeJob(ctx, job.ID, job.ClipID, "worker-1",
+					media.TranscodeResult{VideoCodec: media.CodecH264}))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := pool.Exec(ctx, `TRUNCATE clips CASCADE`)
+			require.NoError(t, err)
+			clipID := testutil.NewClip().WithStatus("uploading").Build(t, pool)
+			testutil.NewMedia(clipID).WithStatus("queued").Insert(t, pool)
+			_, err = pool.Exec(ctx, `INSERT INTO transcode_jobs (clip_id, attempts) VALUES ($1, 2)`, clipID)
+			require.NoError(t, err)
+			job, err := repo.ClaimTranscodeJob(ctx, "worker-1", 30*time.Minute)
+			require.NoError(t, err)
+			tc.arrange(t, job)
+
+			// Todas as colunas, inclusive updated_at: qualquer UPDATE aparece.
+			rows := func() string {
+				var rows string
+				require.NoError(t, pool.QueryRow(ctx, `
+					SELECT jsonb_pretty(jsonb_build_array(to_jsonb(j), to_jsonb(m), to_jsonb(c)))
+					FROM transcode_jobs j
+					JOIN media_assets m ON m.clip_id = j.clip_id
+					JOIN clips c ON c.id = j.clip_id
+					WHERE j.id = $1`, job.ID,
+				).Scan(&rows))
+				return rows
+			}
+			before := rows()
+
+			terminal, err := repo.FailTranscodeJob(ctx, job.ID, tc.workerID, "ffmpeg exited with status 1")
+
+			require.ErrorIs(t, err, media.ErrTranscodeJobNotFound)
+			require.False(t, terminal)
+			require.Equal(t, before, rows())
+		})
+	}
 }
 
 func TestPostgresRepository_ReleaseTranscodeJob_RequeuesWithoutCountingAnAttempt(t *testing.T) {
