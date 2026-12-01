@@ -30,8 +30,8 @@ flowchart LR
 | Queda do worker | Cada job tem um *lease* de 30 min, renovado a cada 60 s; o *reaper* recupera os vencidos |
 | Falhas | Até 3 tentativas, com espera maior a cada uma |
 | Desligamento (SIGTERM) | O worker para de pegar jobs; o que estiver em andamento tem um prazo para terminar e, se passar dele, volta para a fila sem contar como tentativa |
-| Publicação | A playlist principal vai por último, então nunca aponta para arquivos que ainda não existem |
-| Exclusão de arquivos | Uma fila própria, que tenta de novo até conseguir |
+| Publicação | O worker confirma que o job ainda é dele antes de limpar o destino e interrompe a publicação se perceber que o perdeu. A playlist principal vai por último, depois dos arquivos que ela usa. Ainda há [limites](docs/leitura-de-codigo.md#situação-na-versão-200) |
+| Exclusão de arquivos | Uma fila própria, que repete as falhas comuns sem limite. A exclusão só para de vez no terceiro *lease* vencido |
 | Operação | Métricas do Prometheus em `/metrics`, healthcheck e logs em JSON |
 
 Cada vídeo gera até três qualidades (1080p, 720p e 480p), sem passar da
@@ -141,8 +141,8 @@ Veja em [docs/pipeline.md](docs/pipeline.md) cada etapa e o motivo das escolhas.
 | `internal/platform` | FFmpeg, storage S3, configuração, métricas e acesso ao banco |
 | `internal/testutil` | Containers e dados dos testes de integração |
 | `db` | Migrations e consultas do sqlc |
-| `scripts` | Criação do `.env`, teste de ponta a ponta e geração dos vídeos de teste |
-| `docs` | Documentação do trabalho |
+| `scripts` | Criação do `.env`, teste de ponta a ponta, coleta das medições e geração dos vídeos de teste |
+| `docs` | Documentação do trabalho: [origem do código](docs/origem.md), [leitura](docs/leitura-de-codigo.md), [análise estática](docs/analise-estatica.md) e [pipeline](docs/pipeline.md), além dos dados das medições |
 
 ## Configuração
 

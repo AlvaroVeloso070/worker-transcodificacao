@@ -6,6 +6,9 @@ antes por um integrante do grupo. O ClipVault é privado e tem API, site,
 aplicativo para Windows e um worker. Aqui está só a parte do worker que
 transcodifica vídeos e apaga os arquivos deles.
 
+As listas e os números desta página são da versão `1.0.0`. Eles não incluem as
+mudanças feitas depois, salvo quando o texto avisa.
+
 ## Por que o histórico começa do zero
 
 O histórico do ClipVault inclui partes privadas que não fazem parte deste
@@ -36,9 +39,11 @@ comparação começa na `1.0.0`, já sem as partes acima.
 
 ## O que foi adaptado
 
-- O banco tem uma única migration, com as cinco tabelas usadas aqui. Os índices
-  das filas e os dois gatilhos de aviso foram mantidos, e o código do sqlc foi
-  gerado de novo.
+- Na `1.0.0`, o banco tinha uma única migration, com as cinco tabelas usadas
+  aqui. Os índices das filas e os dois gatilhos de aviso foram mantidos, e o
+  código do sqlc foi gerado de novo. Depois, a correção do achado
+  [L3](leitura-de-codigo.md#confiabilidade) acrescentou a migration `00002`, que
+  cria a coluna `expired_leases` em `media_deletions`.
 - O módulo Go, as variáveis de ambiente (`WORKER_*`) e as métricas (`worker_*`)
   receberam nomes neutros.
 - Comentários e mensagens de log foram traduzidos e atualizados. Uma ferramenta

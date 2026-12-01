@@ -5,7 +5,7 @@ A pipeline usa o GitHub Actions e tem dois workflows:
 | Workflow | Quando roda | O que faz |
 | --- | --- | --- |
 | [`ci.yml`](../.github/workflows/ci.yml) | Em todo push de branch e em todo PR para a `main` | Verifica o código, constrói a imagem e testa a aplicação completa. Na `main`, também publica a imagem |
-| [`release.yml`](../.github/workflows/release.yml) | Quando uma tag de versão, como `1.1.0`, é enviada | Testa de novo a imagem já publicada e dá a ela o número da versão |
+| [`release.yml`](../.github/workflows/release.yml) | Quando uma tag de versão, como `2.0.0`, é enviada | Testa de novo a imagem já publicada e dá a ela o número da versão |
 
 Um push novo não cancela a execução anterior, para que cada commit enviado possa
 ter o próprio resultado. O GitHub cria uma execução **por push**: se um push tiver
@@ -58,8 +58,9 @@ resultado do job. Isso é configurado no GitHub, não nos workflows.
   exceto a medição. A medição serve para comparar o código antes e depois das
   refatorações, não para aprovar ou reprovar uma mudança.
 
-O teste de ponta a ponta confere uma transcodificação completa, a nova tentativa
-depois de uma falha, a exclusão dos arquivos e o desligamento do worker.
+O teste de ponta a ponta confere uma transcodificação completa, a volta do job à
+fila depois de uma falha, a exclusão dos arquivos e o desligamento do worker sem
+jobs em andamento.
 
 ## Release
 
@@ -82,12 +83,16 @@ Cada job depende do anterior: se um falhar, os seguintes não rodam. As
 verificações vêm primeiro porque são rápidas, e a release vem por último para só
 ser criada depois que a imagem tiver o número da versão.
 
-Para lançar uma versão, espere o CI do commit terminar na `main` e envie a tag:
+Para lançar uma versão, primeiro atualize `sonar.projectVersion`, no
+[`sonar-project.properties`](../sonar-project.properties), por um PR. Esse
+número também muda o que o Sonar conta como código novo, porque o projeto usa o
+modo `previous_version`. Depois do merge, espere o CI do commit terminar na
+`main` e envie a tag:
 
 ```bash
 git switch main && git pull
-git tag 1.1.0
-git push origin 1.1.0
+git tag 2.0.0
+git push origin 2.0.0
 ```
 
 A tag precisa apontar para um commit cuja imagem foi publicada. Com um merge
