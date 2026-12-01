@@ -119,5 +119,10 @@ Os códigos dos PRs são os da
 
 **Outro limite de F1 e F2:** o dono do job é o processo do worker, e não cada
 tentativa. Se o lease vencer e outra goroutine do mesmo worker pegar o job, a
-conferência do dono não diferencia as duas. Isso foi visto no código, mas não foi
-reproduzido.
+conferência do dono não diferencia as duas. Isso foi reproduzido só no acesso ao
+banco, e não no worker completo.
+
+**Custo da F2:** um erro passageiro do banco no heartbeat agora também interrompe
+a publicação, como já acontecia nas outras etapas. O job fica parado até o lease
+vencer, por até cerca de 30 minutos. Antes da F2, esse job era concluído. O custo
+foi reproduzido, e a regra do heartbeat continua como dívida conhecida.
