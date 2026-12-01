@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AlvaroVeloso070/worker-transcodificacao/internal/media"
@@ -276,6 +277,104 @@ func TestPostgresRepository_ReapExpiredMediaDeletionLeases_ThirdExpiryIsTerminal
 		SELECT status, attempts FROM media_deletions WHERE id = $1`, id).Scan(&status, &attempts))
 	require.Equal(t, "failed", status)
 	require.EqualValues(t, 3, attempts)
+}
+
+// claimDeletion adianta run_after, para não esperar o intervalo entre as
+// tentativas, e reivindica a exclusão. Com leaseDuration negativo, o lease já
+// nasce vencido, como se o worker tivesse caído.
+func claimDeletion(t *testing.T, pool *pgxpool.Pool, repo *media.PostgresRepository, id uuid.UUID, leaseDuration time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, `UPDATE media_deletions SET run_after = now() - interval '1 second' WHERE id = $1`, id)
+	require.NoError(t, err)
+	claimed, err := repo.ClaimDueDeletions(ctx, "worker-1", leaseDuration, 10)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	require.Equal(t, id, claimed[0].ID)
+}
+
+func deletionStatus(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) string {
+	t.Helper()
+	var status string
+	require.NoError(t, pool.QueryRow(context.Background(),
+		`SELECT status FROM media_deletions WHERE id = $1`, id).Scan(&status))
+	return status
+}
+
+// Falhas comuns não contam para o limite de leases vencidos. Com duas falhas
+// comuns, o primeiro lease vencido ainda devolve a exclusão à fila.
+func TestPostgresRepository_ReapExpiredMediaDeletionLeases_IgnoresOrdinaryFailures(t *testing.T) {
+	pool := testutil.NewDB(t)
+	repo := media.NewPostgresRepository(pool)
+	ctx := context.Background()
+
+	d, err := repo.EnqueueDeletion(ctx, uuid.New(), "media", "clips/x/")
+	require.NoError(t, err)
+	for range 2 {
+		claimDeletion(t, pool, repo, d.ID, 5*time.Minute)
+		require.NoError(t, repo.FailDeletion(ctx, d.ID, "storage unavailable"))
+	}
+
+	claimDeletion(t, pool, repo, d.ID, -time.Minute)
+	reaped, deadLettered, err := repo.ReapExpiredMediaDeletionLeases(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, reaped)
+	require.Equal(t, 0, deadLettered, "só um lease venceu: a exclusão precisa voltar para a fila")
+	require.Equal(t, "queued", deletionStatus(t, pool, d.ID))
+	claimDeletion(t, pool, repo, d.ID, 5*time.Minute)
+}
+
+// Três leases vencidos passam a exclusão para 'failed', e ela não pode mais
+// ser reivindicada.
+func TestPostgresRepository_ReapExpiredMediaDeletionLeases_ThreeExpiriesStopTheDeletion(t *testing.T) {
+	pool := testutil.NewDB(t)
+	repo := media.NewPostgresRepository(pool)
+	ctx := context.Background()
+
+	d, err := repo.EnqueueDeletion(ctx, uuid.New(), "media", "clips/x/")
+	require.NoError(t, err)
+
+	for i := 1; i <= 3; i++ {
+		claimDeletion(t, pool, repo, d.ID, -time.Minute)
+		reaped, deadLettered, err := repo.ReapExpiredMediaDeletionLeases(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, reaped)
+		if i < 3 {
+			require.Equal(t, 0, deadLettered, "lease vencido nº %d", i)
+			require.Equal(t, "queued", deletionStatus(t, pool, d.ID))
+		} else {
+			require.Equal(t, 1, deadLettered)
+			require.Equal(t, "failed", deletionStatus(t, pool, d.ID))
+		}
+	}
+
+	_, err = pool.Exec(ctx, `UPDATE media_deletions SET run_after = now() - interval '1 second' WHERE id = $1`, d.ID)
+	require.NoError(t, err)
+	claimed, err := repo.ClaimDueDeletions(ctx, "worker-1", 5*time.Minute, 10)
+	require.NoError(t, err)
+	require.Empty(t, claimed)
+}
+
+// Uma falha comum nunca é definitiva, nem acima do limite de leases vencidos.
+func TestPostgresRepository_FailDeletion_IsNeverTerminal(t *testing.T) {
+	pool := testutil.NewDB(t)
+	repo := media.NewPostgresRepository(pool)
+	ctx := context.Background()
+
+	d, err := repo.EnqueueDeletion(ctx, uuid.New(), "media", "clips/x/")
+	require.NoError(t, err)
+
+	for range 5 {
+		claimDeletion(t, pool, repo, d.ID, 5*time.Minute)
+		require.NoError(t, repo.FailDeletion(ctx, d.ID, "storage unavailable"))
+		require.Equal(t, "queued", deletionStatus(t, pool, d.ID))
+	}
+
+	reaped, deadLettered, err := repo.ReapExpiredMediaDeletionLeases(ctx)
+	require.NoError(t, err)
+	require.Zero(t, reaped)
+	require.Zero(t, deadLettered)
 }
 
 func TestPostgresRepository_CountPendingMediaDeletions_CountsQueuedAndRunning(t *testing.T) {
