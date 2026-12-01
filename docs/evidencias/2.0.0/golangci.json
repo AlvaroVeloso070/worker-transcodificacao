@@ -1,0 +1,50 @@
+[
+  {
+    "linter": "funlen",
+    "texto": "Function 'run' has too many statements (56 > 50)",
+    "arquivo": "cmd/worker/main.go",
+    "linha": 90
+  },
+  {
+    "linter": "funlen",
+    "texto": "Function 'Load' is too long (88 > 80)",
+    "arquivo": "internal/platform/config/config.go",
+    "linha": 62
+  },
+  {
+    "linter": "gocognit",
+    "texto": "cognitive complexity 19 of func `run` is high (> 15)",
+    "arquivo": "cmd/clipctl/main.go",
+    "linha": 36
+  },
+  {
+    "linter": "gocognit",
+    "texto": "cognitive complexity 16 of func `(*TranscodeRunner).claimLoop` is high (> 15)",
+    "arquivo": "cmd/worker/transcode_runner.go",
+    "linha": 157
+  },
+  {
+    "linter": "gocognit",
+    "texto": "cognitive complexity 18 of func `(*PostgresRepository).ClaimTranscodeJob` is high (> 15)",
+    "arquivo": "internal/media/postgres.go",
+    "linha": 61
+  },
+  {
+    "linter": "gocognit",
+    "texto": "cognitive complexity 18 of func `(*PostgresRepository).ReapExpiredTranscodeLeases` is high (> 15)",
+    "arquivo": "internal/media/postgres.go",
+    "linha": 361
+  },
+  {
+    "linter": "gocognit",
+    "texto": "cognitive complexity 22 of func `(*PostgresRepository).ReapExpiredMediaDeletionLeases` is high (> 15)",
+    "arquivo": "internal/media/postgres.go",
+    "linha": 539
+  },
+  {
+    "linter": "gocognit",
+    "texto": "cognitive complexity 16 of func `Load` is high (> 15)",
+    "arquivo": "internal/platform/config/config.go",
+    "linha": 62
+  }
+]

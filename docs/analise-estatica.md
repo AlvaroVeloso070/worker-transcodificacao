@@ -1,5 +1,9 @@
 # Etapa 3: análise estática inicial
 
+Este é o registro da etapa 3, feito antes das refatorações. Os resultados finais
+estão no [relatório](relatorio.md#etapa-7-comparação).
+
+
 ## Versão analisada
 
 A medição foi feita em 30/11/2026, no commit
@@ -147,8 +151,8 @@ na etapa 2.
 | L8 a L11: código e valores repetidos | Não | Não |
 | L12: parâmetros demais | Não | **Sim** |
 
-- **Só a leitura encontrou** a maior parte dos problemas de confiabilidade e toda
-  a duplicação. O Sonar mediu 0,0% de duplicação, e o `dupl` não apontou nada: os
+- **Só a leitura encontrou** a maior parte dos problemas de confiabilidade
+  registrados nela (L1 a L6) e as repetições L8 a L11. O Sonar mediu 0,0% de duplicação, e o `dupl` não apontou nada: os
   trechos repetidos são pequenos demais para os limites das duas ferramentas.
 - **Só as ferramentas encontraram** a complexidade de funções fora do foco da
   leitura, como `listen` e `Load`, além da senha no `compose.yaml`.

@@ -43,7 +43,9 @@ flowchart LR
 | **Publicação no GHCR** | Publica a imagem testada com a tag `sha-<commit>` e confere o digest. Guarda o artefato `imagem-publicada` | Uma release desse commit |
 
 Uma falha só impede o **merge** de um PR se a proteção da `main` exigir o
-resultado do job. Isso é configurado no GitHub, não nos workflows.
+resultado do job. Isso é configurado no GitHub, não nos workflows. A `main` exige
+`Lint`, `Testes`, `Build da imagem`, `Teste de ponta a ponta` e
+`SonarCloud Code Analysis`.
 
 ### Por que nesta ordem
 
@@ -57,6 +59,20 @@ resultado do job. Isso é configurado no GitHub, não nos workflows.
 - **A publicação vem por último** e só acontece se todos os outros jobs passarem,
   exceto a medição. A medição serve para comparar o código antes e depois das
   refatorações, não para aprovar ou reprovar uma mudança.
+
+**Dentro dos jobs**, a ordem dos comandos segue o que cada um precisa:
+
+- **Lint:** `make lint` confere primeiro a formatação com o `gofmt` e, se ela
+  estiver certa, roda o golangci-lint. Depois, `make sqlc-verificar` confere se o
+  código gerado está atualizado, e `make vulnerabilidades` usa o govulncheck. Se um
+  comando falhar, os seguintes não rodam. Esses comandos não dependem uns dos
+  outros.
+- **Testes:** o FFmpeg é instalado antes, porque os testes precisam dele.
+- **Build:** o digest é lido depois que a imagem é criada.
+- **Teste de ponta a ponta:** a imagem construída é carregada pelo digest antes de
+  o Compose subir a aplicação. Só depois o fluxo é testado.
+- **Publicação:** a imagem só é copiada para o GHCR depois que o digest dela é
+  conferido com o do build. No fim, o digest publicado também é conferido.
 
 O teste de ponta a ponta confere uma transcodificação completa, a volta do job à
 fila depois de uma falha, a exclusão dos arquivos e o desligamento do worker sem
@@ -174,9 +190,9 @@ build tiver passado, a imagem é reaproveitada.
   imagem ser publicada.
 - **Proteção da `main`:** o GitHub considera aprovado um job pulado, e o job do
   Sonar tem o mesmo nome nas execuções do push, em que é pulado, e do PR. Por isso,
-  ele não é um bom check obrigatório. O melhor é exigir o
+  ele não é um bom check obrigatório. Por isso, a `main` exige o
   **SonarCloud Code Analysis**, que o aplicativo do SonarQube Cloud cria quando há
-  uma análise. Um PR de fork não recebe esse check e, se ele for obrigatório, não
+  uma análise. Um PR de fork não recebe esse check e, como ele é obrigatório, não
   pode ser aceito normalmente.
 - **Plataforma:** a imagem é só para `linux/amd64`.
 - **Builds repetidos:** construir o mesmo commit de novo pode gerar outro digest.

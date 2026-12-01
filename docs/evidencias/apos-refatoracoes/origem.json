@@ -1,0 +1,18 @@
+{
+  "coletadoEm": "2026-12-01T13:30:13Z",
+  "execucao": {
+    "conclusion": "success",
+    "createdAt": "2026-12-01T13:24:51Z",
+    "databaseId": 46656053437,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "406af6e8b1e9d1d579e21612e23997a598614daf",
+    "url": "https://github.com/AlvaroVeloso070/worker-transcodificacao/actions/runs/46656053437"
+  },
+  "analiseSonar": {
+    "key": "da079f52-a9e8-4ec7-b3fa-5fddb8c51bfe",
+    "date": "2026-12-01T13:27:59+0000",
+    "projectVersion": "1.0.0",
+    "revision": "406af6e8b1e9d1d579e21612e23997a598614daf"
+  }
+}
