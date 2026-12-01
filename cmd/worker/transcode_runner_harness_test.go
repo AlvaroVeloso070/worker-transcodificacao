@@ -489,6 +489,18 @@ func (r failingRepo) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, work
 	return r.Repository.FailTranscodeJob(ctx, jobID, workerID, message)
 }
 
+// heartbeatHookRepo é um Repository que chama onHeartbeat durante cada
+// renovação do lease e só depois a executa no banco, com o mesmo contexto.
+type heartbeatHookRepo struct {
+	media.Repository
+	onHeartbeat func(ctx context.Context)
+}
+
+func (r heartbeatHookRepo) HeartbeatTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID string, leaseDuration time.Duration) error {
+	r.onHeartbeat(ctx)
+	return r.Repository.HeartbeatTranscodeJob(ctx, jobID, workerID, leaseDuration)
+}
+
 // memoryStore é um storage em memória que registra cada operação, como
 // "PUT midia/clips/x/poster.jpg". Como o storage real, recusa uma operação
 // cujo contexto já foi cancelado.

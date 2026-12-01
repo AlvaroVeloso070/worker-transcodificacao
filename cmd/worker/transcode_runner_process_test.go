@@ -780,6 +780,99 @@ func TestProcessJob_PublishingInterruptions(t *testing.T) {
 		h.requireScratchRemoved(t)
 	})
 
+	t.Run("a lease lost while clearing the destination deletes nothing and abandons the job", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 1})
+		h.runner.heartbeatInterval = 10 * time.Millisecond
+		clearDestination := "DELETE " + h.mediaPath("")
+		oldSegment := h.mediaPath("hls/720p30/seg-99999.m4s")
+		newOwnerMezzanine := h.mediaPath("mezzanine.mp4")
+		h.store.objects[oldSegment] = "segmento de uma tentativa anterior"
+		var newOwnerRows string
+		h.store.onOp = func(op string) error {
+			if op == clearDestination {
+				waitGoroutine(t, "heartbeatLoop", 1)
+				newOwnerRows = h.takeOver(t)
+				h.store.objects[newOwnerMezzanine] = "mezanino do novo dono"
+				waitGoroutine(t, "heartbeatLoop", 0)
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.NotEmpty(t, newOwnerRows, "the worker never tried to clear the destination")
+		require.Equal(t, "mezanino do novo dono", h.store.objects[newOwnerMezzanine], "the interrupted clearing must not go through")
+		require.Equal(t, "segmento de uma tentativa anterior", h.store.objects[oldSegment], "the interrupted clearing must not go through")
+		require.Equal(t, []string{clearDestination}, h.store.writes(), "nothing may be uploaded")
+		require.Equal(t, newOwnerRows, h.rows(t), "the new owner's rows must be untouched")
+		require.Equal(t, []string{
+			"WARN heartbeat falhou, cancelando o job em andamento",
+			"WARN job abandonado: lease perdido, publicação interrompida",
+		}, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
+	t.Run("a drain timeout while clearing the destination deletes nothing and releases", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 2})
+		h.runner.shutdownDrainTimeout = 10 * time.Millisecond
+		clearDestination := "DELETE " + h.mediaPath("")
+		oldSegment := h.mediaPath("hls/720p30/seg-99999.m4s")
+		h.store.objects[oldSegment] = "segmento de uma tentativa anterior"
+		h.store.onOp = func(op string) error {
+			if op == clearDestination {
+				waitGoroutine(t, "shutdownWatcher", 1)
+				h.sigterm()
+				waitGoroutine(t, "shutdownWatcher", 0)
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.Equal(t, "segmento de uma tentativa anterior", h.store.objects[oldSegment], "the interrupted clearing must not go through")
+		require.Equal(t, []string{clearDestination}, h.store.writes(), "nothing may be uploaded")
+		require.Equal(t, releasedState(2), h.state(t))
+		require.Empty(t, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
+	// O limite vence com a conferência em andamento. O heartbeat periódico, de
+	// 60s, não chega a rodar, então a única renovação é a da conferência. Ela
+	// continua no banco com o contexto que recebeu: se não fosse jobCtx, ela
+	// daria certo, e o worker ainda tentaria limpar o destino.
+	t.Run("a drain timeout during the owner check cancels it and releases", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 2})
+		h.runner.shutdownDrainTimeout = 10 * time.Millisecond
+		var checks int
+		var checkCause error
+		repo := heartbeatHookRepo{
+			Repository: media.NewPostgresRepository(pool),
+			onHeartbeat: func(ctx context.Context) {
+				checks++
+				waitGoroutine(t, "shutdownWatcher", 1)
+				h.sigterm()
+				waitGoroutine(t, "shutdownWatcher", 0)
+				checkCause = context.Cause(ctx)
+			},
+		}
+		h.runner.media = media.NewService(repo, h.store, media.ServiceConfig{TranscodeLeaseDuration: 30 * time.Minute})
+
+		h.run()
+
+		require.Equal(t, 1, checks, "the owner check must run exactly once")
+		require.ErrorIs(t, checkCause, errShutdownDrainExpired, "the owner check must use jobCtx")
+		require.Empty(t, h.store.writes(), "the worker must not even try to clear the destination")
+		require.Equal(t, releasedState(2), h.state(t))
+		require.Empty(t, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
 	for _, attempt := range []struct {
 		name     string
 		attempts int
