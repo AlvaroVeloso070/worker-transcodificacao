@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,6 +193,18 @@ func waitDone(t *testing.T, done <-chan struct{}) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("processJob never returned after being interrupted")
 	}
+}
+
+// waitGoroutine espera até haver want goroutines no método do runner.
+// heartbeatLoop e shutdownWatcher cancelam jobCtx antes de terminar, então
+// esperar o fim de uma delas garante que o cancelamento já aconteceu.
+func waitGoroutine(t *testing.T, method string, want int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		return bytes.Count(stacks, []byte("(*TranscodeRunner)."+method+"(")) == want
+	}, 5*time.Second, 5*time.Millisecond, "want %d goroutine(s) in %s", want, method)
 }
 
 func (h *jobHarness) stubFFprobe(t *testing.T, script string) {

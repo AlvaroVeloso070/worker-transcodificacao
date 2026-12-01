@@ -631,3 +631,134 @@ func TestProcessJob_Publishing(t *testing.T) {
 		h.requireScratchRemoved(t)
 	})
 }
+
+// Perder o lease ou passar do limite do desligamento também interrompe a
+// publicação, e nenhum dos dois conta como falha.
+func TestProcessJob_PublishingInterruptions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	t.Run("a job taken over before publishing deletes and uploads nothing", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 1})
+		newOwnerMaster := h.mediaPath("hls/master.m3u8")
+		var newOwnerRows string
+		h.store.onOp = func(op string) error {
+			// A consulta da capa é a última operação no storage antes da
+			// publicação. O heartbeat, de 60s, não percebe a perda.
+			if strings.HasPrefix(op, "STAT ") {
+				newOwnerRows = h.takeOver(t)
+				h.store.objects[newOwnerMaster] = "playlist do novo dono"
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.NotEmpty(t, newOwnerRows, "the job was never taken over")
+		require.Empty(t, h.store.writes(), "nothing may be published or deleted")
+		require.Equal(t, "playlist do novo dono", h.store.objects[newOwnerMaster])
+		require.Equal(t, newOwnerRows, h.rows(t), "the new owner's rows must be untouched")
+		require.Equal(t, []string{
+			"WARN gravar progresso do job",
+			"WARN job abandonado: lease perdido antes da publicação",
+		}, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
+	t.Run("a lease lost during the upload stops it and abandons the job", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 1})
+		h.runner.heartbeatInterval = 10 * time.Millisecond
+		poster := h.mediaPath("poster.jpg")
+		var newOwnerRows string
+		h.store.onOp = func(op string) error {
+			if op == "PUT "+poster {
+				waitGoroutine(t, "heartbeatLoop", 1)
+				newOwnerRows = h.takeOver(t)
+				h.store.objects[poster] = "capa do novo dono"
+				waitGoroutine(t, "heartbeatLoop", 0)
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.NotEmpty(t, newOwnerRows, "the upload never reached the poster")
+		require.Equal(t, []string{
+			"DELETE " + h.mediaPath(""),
+			"PUT " + h.mediaPath("mezzanine.mp4"),
+			"PUT " + poster,
+		}, h.store.writes(), "the upload must stop once the lease is lost")
+		require.Equal(t, "capa do novo dono", h.store.objects[poster], "the interrupted upload must not go through")
+		require.Equal(t, newOwnerRows, h.rows(t), "the new owner's rows must be untouched")
+		require.Equal(t, []string{
+			"WARN heartbeat falhou, cancelando o job em andamento",
+			"WARN job abandonado: lease perdido, publicação interrompida",
+		}, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
+	// O job já está na última tentativa: se a interrupção contasse como
+	// falha, ela seria definitiva.
+	t.Run("a drain timeout during the upload releases without counting the attempt", func(t *testing.T) {
+		h := newJobHarness(t, pool, jobSeed{attempts: 2})
+		h.runner.shutdownDrainTimeout = 10 * time.Millisecond
+		poster := "PUT " + h.mediaPath("poster.jpg")
+		h.store.onOp = func(op string) error {
+			if op == poster {
+				waitGoroutine(t, "shutdownWatcher", 1)
+				h.sigterm()
+				waitGoroutine(t, "shutdownWatcher", 0)
+			}
+			return nil
+		}
+
+		h.run()
+
+		require.Equal(t, releasedState(2), h.state(t))
+		require.Equal(t, []string{
+			"DELETE " + h.mediaPath(""),
+			"PUT " + h.mediaPath("mezzanine.mp4"),
+			poster,
+		}, h.store.writes(), "the upload must stop at the drain timeout")
+		require.Empty(t, h.logs.recorded())
+		h.requireMetrics(t, nil)
+		h.requireSourceKept(t)
+		h.requireScratchRemoved(t)
+	})
+
+	for _, attempt := range []struct {
+		name     string
+		attempts int
+		want     jobState
+		metrics  map[string]float64
+	}{
+		{"below the attempt limit requeues", 0, requeuedState(1, msgEncodeFailed), nil},
+		{"on the last attempt is terminal", 2, failedState(msgEncodeFailed), terminalFailureMetrics(msgEncodeFailed)},
+	} {
+		t.Run("failing to clear the destination "+attempt.name+" and uploads nothing", func(t *testing.T) {
+			h := newJobHarness(t, pool, jobSeed{attempts: attempt.attempts})
+			clearDestination := "DELETE " + h.mediaPath("")
+			h.store.onOp = func(op string) error {
+				if op == clearDestination {
+					return errors.New("storage unavailable")
+				}
+				return nil
+			}
+
+			h.run()
+
+			require.Equal(t, []string{clearDestination}, h.store.writes(), "nothing may be published over old files")
+			require.Equal(t, attempt.want, h.state(t))
+			require.Equal(t, []string{"ERROR publicar resultado"}, h.logs.recorded())
+			h.requireMetrics(t, attempt.metrics)
+			h.requireSourceKept(t)
+			h.requireScratchRemoved(t)
+		})
+	}
+}
