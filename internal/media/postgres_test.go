@@ -229,12 +229,15 @@ func TestPostgresRepository_ReapExpiredMediaDeletionLeases_RequeuesOnlyExpiredRu
 	require.Equal(t, 0, deadLettered)
 
 	var expiredStatus string
-	var expiredAttempts int16
+	var expiredLeases, attempts int16
+	var runAfter time.Time
 	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT status, attempts FROM media_deletions WHERE id = $1`, expiredID,
-	).Scan(&expiredStatus, &expiredAttempts))
+		SELECT status, expired_leases, attempts, run_after FROM media_deletions WHERE id = $1`, expiredID,
+	).Scan(&expiredStatus, &expiredLeases, &attempts, &runAfter))
 	require.Equal(t, "queued", expiredStatus)
-	require.EqualValues(t, 1, expiredAttempts)
+	require.EqualValues(t, 1, expiredLeases)
+	require.EqualValues(t, 0, attempts, "um lease vencido não conta como falha comum")
+	require.WithinDuration(t, time.Now().Add(time.Minute), runAfter, 5*time.Second)
 
 	var freshStatus string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM media_deletions WHERE id = $1`, freshID).Scan(&freshStatus))
@@ -272,11 +275,13 @@ func TestPostgresRepository_ReapExpiredMediaDeletionLeases_ThirdExpiryIsTerminal
 	require.Equal(t, 1, deadLettered, "the 3rd reap must be terminal")
 
 	var status string
-	var attempts int16
+	var expiredLeases, attempts int16
 	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT status, attempts FROM media_deletions WHERE id = $1`, id).Scan(&status, &attempts))
+		SELECT status, expired_leases, attempts FROM media_deletions WHERE id = $1`, id,
+	).Scan(&status, &expiredLeases, &attempts))
 	require.Equal(t, "failed", status)
-	require.EqualValues(t, 3, attempts)
+	require.EqualValues(t, 3, expiredLeases)
+	require.EqualValues(t, 0, attempts)
 }
 
 // claimDeletion adianta run_after, para não esperar o intervalo entre as

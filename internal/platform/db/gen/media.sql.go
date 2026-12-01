@@ -134,7 +134,7 @@ func (q *Queries) GetMediaAsset(ctx context.Context, clipID pgtype.UUID) (GetMed
 const insertMediaDeletion = `-- name: InsertMediaDeletion :one
 INSERT INTO media_deletions (clip_id, bucket, prefix)
 VALUES ($1, $2, $3)
-RETURNING id, clip_id, bucket, prefix, attempts, run_after, last_error, created_at, status, locked_by, lease_expires_at
+RETURNING id, clip_id, bucket, prefix, attempts, run_after, last_error, created_at, status, locked_by, lease_expires_at, expired_leases
 `
 
 type InsertMediaDeletionParams struct {
@@ -159,6 +159,7 @@ func (q *Queries) InsertMediaDeletion(ctx context.Context, arg InsertMediaDeleti
 		&i.Status,
 		&i.LockedBy,
 		&i.LeaseExpiresAt,
+		&i.ExpiredLeases,
 	)
 	return i, err
 }

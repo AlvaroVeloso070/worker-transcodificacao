@@ -256,9 +256,9 @@ func (s *Service) ProcessDeletionQueue(ctx context.Context, workerID string) (su
 	return succeeded, failed, nil
 }
 
-// ReapExpiredMediaDeletionLeases registra uma falha em cada exclusão cujo
-// lease venceu antes do fim, recuperando as de um worker que caiu no meio
-// do lote. Abaixo de maxDeletionReapAttempts, ela volta para a fila; no
+// ReapExpiredMediaDeletionLeases conta um lease vencido em cada exclusão
+// cujo lease venceu antes do fim, recuperando as de um worker que caiu no
+// meio do lote. Abaixo de maxDeletionReapAttempts, ela volta para a fila; no
 // limite, passa para 'failed', o único estado final de falha desta fila.
 func (s *Service) ReapExpiredMediaDeletionLeases(ctx context.Context) (reaped, deadLettered int, err error) {
 	reaped, deadLettered, err = s.repo.ReapExpiredMediaDeletionLeases(ctx)

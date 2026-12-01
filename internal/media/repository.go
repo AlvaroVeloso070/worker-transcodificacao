@@ -66,11 +66,12 @@ type Repository interface {
 	// definitiva, porque um arquivo que sobra continua ocupando espaço. Só
 	// ReapExpiredMediaDeletionLeases pode levar uma linha a 'failed'.
 	FailDeletion(ctx context.Context, id uuid.UUID, message string) error
-	// ReapExpiredMediaDeletionLeases registra uma falha em cada exclusão em
-	// execução com lease vencido, recuperando as de um worker que caiu no
-	// meio do lote. Abaixo de maxDeletionReapAttempts, ela volta para a fila;
-	// no limite, passa para 'failed'. reaped conta todas as linhas tratadas;
-	// deadLettered, só as que falharam de vez.
+	// ReapExpiredMediaDeletionLeases conta um lease vencido em cada exclusão
+	// em execução cujo lease venceu, recuperando as de um worker que caiu no
+	// meio do lote. Essa contagem é separada da de FailDeletion. Abaixo de
+	// maxDeletionReapAttempts, a exclusão volta para a fila; no limite, passa
+	// para 'failed'. reaped conta todas as linhas tratadas; deadLettered, só
+	// as que falharam de vez.
 	ReapExpiredMediaDeletionLeases(ctx context.Context) (reaped, deadLettered int, err error)
 	// CountPendingMediaDeletions alimenta worker_media_deletion_queue_depth
 	// com as exclusões na fila ou em execução.

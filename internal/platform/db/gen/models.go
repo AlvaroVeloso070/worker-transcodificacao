@@ -231,6 +231,7 @@ type MediaDeletion struct {
 	Status         MediaDeletionStatus `json:"status"`
 	LockedBy       pgtype.Text         `json:"locked_by"`
 	LeaseExpiresAt pgtype.Timestamptz  `json:"lease_expires_at"`
+	ExpiredLeases  int16               `json:"expired_leases"`
 }
 
 type MediaRendition struct {
