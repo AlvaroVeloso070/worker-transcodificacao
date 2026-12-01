@@ -1,0 +1,122 @@
+{
+  "total": 13,
+  "issues": [
+    {
+      "rule": "go:S5332",
+      "severity": "MINOR",
+      "type": "VULNERABILITY",
+      "component": "cmd/worker/main.go",
+      "line": 71,
+      "message": "Using HTTP protocol is insecure. Use HTTPS instead.",
+      "effort": "30min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 204,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 213,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 239,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 246,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 279,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 280,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 299,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 309,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 365,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 398,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 578,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    },
+    {
+      "rule": "go:S8239",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "component": "cmd/worker/transcode_runner.go",
+      "line": 621,
+      "message": "Use the available context parameter 'ctx' instead of creating a new background context.",
+      "effort": "5min"
+    }
+  ]
+}
