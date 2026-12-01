@@ -134,8 +134,8 @@ achado será marcado como falso positivo ou descartado no Sonar.
 
 ## Leitura e ferramentas se completam
 
-Os achados L1 a L12 estão no registro da leitura (etapa 2, no
-[PR 1](https://github.com/AlvaroVeloso070/worker-transcodificacao/pull/1)).
+Os achados L1 a L12 estão no [registro da leitura](leitura-de-codigo.md), feito
+na etapa 2.
 
 | Achado da leitura | Sonar | golangci-lint |
 | --- | --- | --- |

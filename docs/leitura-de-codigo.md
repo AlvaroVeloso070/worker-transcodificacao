@@ -11,9 +11,13 @@ na análise estática.
 **Versão lida:** tag `1.0.0` (commit `4b3c4fa`). Os links abaixo apontam para ela.
 
 **Como foi feita:** a leitura e este registro foram feitos com a ajuda do Claude
-Code. O grupo deve revisar os achados antes da apresentação. Eles vêm da leitura
-do código e ainda **não foram reproduzidos**; cada correção deve começar com um
-teste que mostre o problema.
+Code. No GitHub, ThiagoTelho aprovou o
+[PR 1](https://github.com/AlvaroVeloso070/worker-transcodificacao/pull/1), que
+adicionou este registro. Este parágrafo foi atualizado depois, e a seção
+[Situação na versão 2.0.0](#situação-na-versão-200) também é posterior a essa
+aprovação. Quando o registro foi feito, os achados vinham só da leitura do código
+e ainda **não tinham sido reproduzidos**. Depois, as correções de L1, L2 e L3
+começaram com testes que reproduziram esses problemas.
 
 ## Trecho escolhido
 
@@ -98,3 +102,22 @@ elimina. O storage e o banco não participam da mesma transação, então o work
 ainda pode perder o job entre a verificação e o envio de um arquivo. Para
 resolver de vez, cada tentativa precisaria publicar num caminho próprio, e o
 banco apontaria para o novo caminho só na conclusão.
+
+## Situação na versão 2.0.0
+
+As seções acima registram a leitura da `1.0.0`. Esta mostra o que mudou depois.
+Os códigos dos PRs são os da
+[lista definida na etapa 3](analise-estatica.md#prs-definidos).
+
+| Achados | Situação |
+| --- | --- |
+| L1 | **Tratado (F1).** O worker só registra a falha de um job que ainda esteja em execução em nome dele. |
+| L2 | **Reduzido, não eliminado (F2).** O worker confirma que o job ainda é dele antes de limpar o destino. A limpeza e o envio param quando ele percebe que perdeu o job ou quando acaba o prazo do desligamento. Essa percepção pode demorar, porque o lease é renovado a cada 60 segundos. O limite conhecido, descrito acima, continua. |
+| L3 | **Tratado (F3).** Os leases vencidos de uma exclusão têm um contador próprio, `expired_leases`, e falhas comuns não gastam mais o limite deles. Nas exclusões que já existiam, ele começa em zero. As que já tinham parado de vez não voltam para a fila. |
+| L7 a L10 e L12 | **Refatorados:** L7 (R4 e R5), L8 (R3), L9 (R1), L10 (R6) e L12 (R2). |
+| L4, L5, L6 e L11 | **Abertos.** Continuam como dívida conhecida. |
+
+**Outro limite de F1 e F2:** o dono do job é o processo do worker, e não cada
+tentativa. Se o lease vencer e outra goroutine do mesmo worker pegar o job, a
+conferência do dono não diferencia as duas. Isso foi visto no código, mas não foi
+reproduzido.
