@@ -286,16 +286,20 @@ func applyTranscodeFailureLocked(ctx context.Context, tx pgx.Tx, jobID, clipID u
 	return true, nil
 }
 
-// FailTranscodeJob implementa Repository. terminal só é true quando o job
-// passa para 'failed', na terceira tentativa.
-func (r *PostgresRepository) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, message string) (bool, error) {
+// FailTranscodeJob implementa Repository. Confere locked_by e status ao
+// travar a linha: um worker que perdeu o lease não pode contar a própria
+// falha no job do novo dono, e um job concluído não pode voltar para a fila.
+// terminal só é true quando o job passa para 'failed', na terceira tentativa.
+func (r *PostgresRepository) FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (bool, error) {
 	var terminal bool
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		var clipID uuid.UUID
 		var attempts int16
 		if err := tx.QueryRow(ctx, `
-			SELECT clip_id, attempts FROM transcode_jobs WHERE id = $1 FOR UPDATE`,
-			jobID,
+			SELECT clip_id, attempts FROM transcode_jobs
+			WHERE id = $1 AND locked_by = $2 AND status = 'running'
+			FOR UPDATE`,
+			jobID, workerID,
 		).Scan(&clipID, &attempts); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrTranscodeJobNotFound

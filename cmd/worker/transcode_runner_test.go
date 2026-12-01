@@ -563,7 +563,20 @@ func TestTranscodeRunner_FailJob_DoesNotDeleteIngestAndCountsOnlyTerminal(t *tes
 	require.Zero(t, transcodeFailureCount(reason))
 	before := transcodeJobsCount("failure")
 
+	// Só o dono de um job em execução pode registrar uma falha nele. claim
+	// adianta run_after para não esperar o intervalo entre as tentativas.
+	claim := func() {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE transcode_jobs SET run_after = now() WHERE id = $1`, jobID)
+		require.NoError(t, err)
+		job, err := mediaSvc.ClaimTranscodeJob(ctx, runner.id)
+		require.NoError(t, err)
+		require.Equal(t, jobID, job.ID)
+	}
+
+	claim()
 	runner.failJob(ctx, jobID, reason)
+	claim()
 	runner.failJob(ctx, jobID, reason)
 
 	require.Empty(t, spy.recorded(), "failJob must never DeletePrefix, including on non-terminal requeue")
@@ -575,6 +588,7 @@ func TestTranscodeRunner_FailJob_DoesNotDeleteIngestAndCountsOnlyTerminal(t *tes
 	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM transcode_jobs WHERE id = $1`, jobID).Scan(&status))
 	require.Equal(t, "queued", status)
 
+	claim()
 	runner.failJob(ctx, jobID, reason)
 
 	require.Empty(t, spy.recorded(), "failJob must not DeletePrefix ingest on the terminal attempt either")

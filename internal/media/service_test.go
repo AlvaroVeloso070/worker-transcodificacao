@@ -40,6 +40,7 @@ type fakeRepo struct {
 	lastProgress        int32
 	lastCompleteWorker  string
 	lastFailJobID       uuid.UUID
+	lastFailWorker      string
 	lastFailMessage     string
 	lastReleaseJobID    uuid.UUID
 	lastReleaseWorker   string
@@ -96,8 +97,9 @@ func (f *fakeRepo) CompleteTranscodeJob(_ context.Context, _, _ uuid.UUID, worke
 	f.lastCompleteWorker = workerID
 	return f.completeTranscodeErr
 }
-func (f *fakeRepo) FailTranscodeJob(_ context.Context, jobID uuid.UUID, message string) (bool, error) {
+func (f *fakeRepo) FailTranscodeJob(_ context.Context, jobID uuid.UUID, workerID, message string) (bool, error) {
 	f.lastFailJobID = jobID
+	f.lastFailWorker = workerID
 	f.lastFailMessage = message
 	return f.failTerminal, f.failTranscodeErr
 }
@@ -321,7 +323,7 @@ func TestService_FailTranscodeJob_ErrorPaths(t *testing.T) {
 		repo.failTranscodeErr = media.ErrTranscodeJobNotFound
 		svc := media.NewService(repo, newFakeBlobStore(), testConfig())
 
-		terminal, err := svc.FailTranscodeJob(context.Background(), uuid.New(), "erro")
+		terminal, err := svc.FailTranscodeJob(context.Background(), uuid.New(), "worker-1", "erro")
 
 		require.False(t, terminal)
 		require.ErrorIs(t, err, media.ErrTranscodeJobNotFound)
@@ -333,7 +335,7 @@ func TestService_FailTranscodeJob_ErrorPaths(t *testing.T) {
 		repo.failTranscodeErr = errors.New("db unavailable")
 		svc := media.NewService(repo, newFakeBlobStore(), testConfig())
 
-		terminal, err := svc.FailTranscodeJob(context.Background(), uuid.New(), "erro")
+		terminal, err := svc.FailTranscodeJob(context.Background(), uuid.New(), "worker-1", "erro")
 
 		require.False(t, terminal)
 		require.Error(t, err)
@@ -466,11 +468,12 @@ func TestService_FailTranscodeJob(t *testing.T) {
 	repo := newFakeRepo()
 	svc := media.NewService(repo, newFakeBlobStore(), testConfig())
 
-	terminal, err := svc.FailTranscodeJob(context.Background(), jobID, "este arquivo não tem vídeo")
+	terminal, err := svc.FailTranscodeJob(context.Background(), jobID, "worker-1", "este arquivo não tem vídeo")
 
 	require.NoError(t, err)
 	require.False(t, terminal)
 	require.Equal(t, jobID, repo.lastFailJobID)
+	require.Equal(t, "worker-1", repo.lastFailWorker)
 	require.Equal(t, "este arquivo não tem vídeo", repo.lastFailMessage)
 }
 
@@ -481,7 +484,7 @@ func TestService_FailTranscodeJob_PropagatesTerminal(t *testing.T) {
 	repo.failTerminal = true
 	svc := media.NewService(repo, newFakeBlobStore(), testConfig())
 
-	terminal, err := svc.FailTranscodeJob(context.Background(), uuid.New(), "ffmpeg exited with status 1")
+	terminal, err := svc.FailTranscodeJob(context.Background(), uuid.New(), "worker-1", "ffmpeg exited with status 1")
 
 	require.NoError(t, err)
 	require.True(t, terminal)

@@ -622,8 +622,16 @@ func (r *TranscodeRunner) reapLoop(ctx context.Context) {
 // até o sucesso ou até o clipe ser apagado, mesmo depois da terceira e
 // última tentativa. Se o job voltar para a fila, o NOTIFY do UPDATE acorda
 // os workers, e o poll de 15s cobre uma notificação perdida.
+//
+// Se o job não estiver mais em execução neste worker, só registra isso no
+// log: a falha não conta, nem para o novo dono, nem nas métricas.
 func (r *TranscodeRunner) failJob(ctx context.Context, jobID uuid.UUID, message string) {
-	terminal, err := r.media.FailTranscodeJob(ctx, jobID, message)
+	terminal, err := r.media.FailTranscodeJob(ctx, jobID, r.id, message)
+	if errors.Is(err, media.ErrTranscodeJobNotFound) {
+		slog.WarnContext(ctx, "falha não registrada: o job não está mais em execução neste worker",
+			"job_id", jobID, "worker_id", r.id)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "registrar falha do job", "job_id", jobID, "error", err)
 		return

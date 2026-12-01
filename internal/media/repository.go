@@ -36,8 +36,9 @@ type Repository interface {
 	// (nextRunAfter) e a mídia para queued (terminal=false). No limite, job,
 	// mídia e clipe passam para 'failed', e message é o erro mostrado ao
 	// usuário (terminal=true). Com terminal, o worker não precisa consultar
-	// o banco de novo.
-	FailTranscodeJob(ctx context.Context, jobID uuid.UUID, message string) (terminal bool, err error)
+	// o banco de novo. Devolve ErrTranscodeJobNotFound, sem mudar nada, se o
+	// job não estiver mais em execução em nome de workerID.
+	FailTranscodeJob(ctx context.Context, jobID uuid.UUID, workerID, message string) (terminal bool, err error)
 	// ReleaseTranscodeJob devolve à fila um job em andamento sem contar uma
 	// tentativa, no desligamento do worker, e a mídia volta para queued.
 	// Devolve ErrTranscodeJobNotFound se o lease não for mais de workerID.

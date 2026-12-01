@@ -295,6 +295,104 @@ func TestProcessJob_OtherFailures(t *testing.T) {
 	}
 }
 
+// O lease é perdido durante o download, e o heartbeat, de 60s, não percebe
+// antes da falha. Ela não pode contar para o novo dono, nem quando ele ainda
+// teria outra tentativa, nem quando está na última.
+func TestProcessJob_FailureAfterLosingTheJob(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	pool := testutil.NewDB(t)
+
+	type failure struct {
+		name string
+		fail func(t *testing.T, h *jobHarness)
+		log  string
+	}
+	failures := []failure{
+		{
+			name: "refused source",
+			fail: func(t *testing.T, h *jobHarness) {
+				h.stubFFprobe(t, `printf '%s' '{"streams":[{"codec_type":"audio"}],`+
+					`"format":{"duration":"4.6","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}'`)
+			},
+			log: "WARN original sem vídeo",
+		},
+		{
+			name: "panic",
+			fail: func(_ *testing.T, h *jobHarness) {
+				h.store.wrapBody = func(context.Context, io.Reader) io.Reader {
+					return readerFunc(func([]byte) (int, error) { panic("storage com defeito") })
+				}
+			},
+			log: "ERROR panic durante o job",
+		},
+	}
+	for _, step := range pipelineSteps() {
+		failures = append(failures, failure{step.name, step.fail, step.failureLog})
+	}
+
+	for _, tc := range failures {
+		for _, newOwner := range []struct {
+			name     string
+			attempts int // falhas contadas, inclusive a do lease perdido
+		}{
+			{"with attempts left", 1},
+			{"on the last attempt", 2},
+		} {
+			t.Run(tc.name+"/new owner "+newOwner.name, func(t *testing.T) {
+				h := newJobHarness(t, pool, jobSeed{attempts: newOwner.attempts - 1})
+				tc.fail(t, h)
+				var newOwnerRows string
+				h.store.onOp = func(op string) error {
+					if op == "GET "+h.sourcePath() {
+						newOwnerRows = h.takeOver(t)
+					}
+					return nil
+				}
+
+				h.run()
+
+				require.NotEmpty(t, newOwnerRows, "the job was never taken over")
+				require.Equal(t, newOwnerRows, h.rows(t), "the new owner's rows must be untouched")
+				h.requireMetrics(t, nil)
+				require.Equal(t, []string{
+					tc.log,
+					"WARN falha não registrada: o job não está mais em execução neste worker",
+				}, h.logs.recorded())
+				require.Empty(t, h.store.writes(), "nothing may be published or deleted")
+				h.requireSourceKept(t)
+				h.requireScratchRemoved(t)
+			})
+		}
+	}
+}
+
+// Um job concluído continua com o mesmo dono na linha, então só o status
+// impede que um panic depois da conclusão desfaça a publicação.
+func TestProcessJob_PanicAfterCompletionKeepsTheResult(t *testing.T) {
+	if testing.Short() {
+		t.Skip("teste de integração ignorado com -short")
+	}
+	h := newJobHarness(t, testutil.NewDB(t), jobSeed{})
+	h.store.onOp = func(op string) error {
+		if strings.HasPrefix(op, "DELETE "+harnessIngestBucket+"/") {
+			panic("storage com defeito")
+		}
+		return nil
+	}
+
+	h.run()
+
+	require.Equal(t, h.succeededState(), h.state(t))
+	h.requireMetrics(t, successMetrics())
+	require.Equal(t, []string{
+		"ERROR panic durante o job",
+		"WARN falha não registrada: o job não está mais em execução neste worker",
+	}, h.logs.recorded())
+	h.requireScratchRemoved(t)
+}
+
 func TestProcessJob_Shutdown(t *testing.T) {
 	if testing.Short() {
 		t.Skip("teste de integração ignorado com -short")
